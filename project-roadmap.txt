@@ -199,9 +199,18 @@ UI DESIGN & INTERACTIONS
       adding a marker or creating a path from here is usually the next thing after browsing the
       list, and it files into whichever folder the list is showing, so the list keeps the user's
       place and shows the new feature arriving. The side menu and a marker's own menu do close it
-    - Center here
+    - Center here - lands the clicked point in the middle of the part of the map the panel does
+      NOT cover, exactly as the detail panel's own Center does. This menu leaves the list and the
+      detail panel standing, so centring on the container's middle would have put the point under
+      the bottom sheet or behind the sidebar
     - Navigate here
-    - Fly here
+    - Fly here - the same offset, and the same for a path right-clicked from here
+    - the menu keeps clear of the panel: it flips ABOVE the click when it will not fit between the
+      click and the sheet, and in landscape it is pushed right of the sidebar. The estimate is
+      checked after the fact - the menu is measured where it actually landed and pushed clear if
+      it still crosses the panel - because capping its height changes that height. It is measured
+      again whenever the panel's geometry changes under it: a sheet dragged to another level, an
+      orientation change, a panel opening late
     - Add marker here
     - Add sight here (if clicked near path)
     - Create path here
@@ -361,11 +370,12 @@ FEATURE DETAIL PANEL
 - opening on left mouse click / tap on feature
 - on landscape - left sidebar
 - on portrait - peeking bottom sheet (minimized lvl. 1. - height: 25dvh, half state lvl. 2. - height: 50dvh, expanded lvl. 3. - height: 75dvh)
-- action icons
+- action icons: Center, Fly, Navigate, Record/Trace, Share, Filter, Back - the row reads
+  Center, Fly, Navigate, Share, Record/Trace, Filter, Back on screen. Set name is not here: it is
+  one of the header row's own side actions, which is where acting ON the feature lives
     - Center to marker/sight/path - ion-icon name="locate-outline"
     - Fly to marker/sight/path - ion-icon name="rocket-outline"
     - Navigate to marker/sight/path - ion-icon name="navigate-outline"
-    - Set name to marker/sight/path - ion-icon name="pencil-outline"
     - Record / Trace - ion-icon name="ribbon-outline". On a path it starts tracing it; on a
       marker or sight it records a visit - see RECORDS below. It is NOT one of the header row's
       side actions any more
@@ -379,8 +389,10 @@ FEATURE DETAIL PANEL
         stuck); Cancel is set apart by a top border, centred and muted. Alerts that ask a question
         rather than offer a menu keep Ionic's own look
       - the Export format alert carries no sub-heading: its header already says what the list is
-    - Offline map - ion-icon name="globe-outline" - opens the offline maps panel (the detail
-      panel gives way, as it does from the side menu)
+    - Filter - ion-icon name="filter-outline" - the same dialog the features list opens, in the
+      slot the globe used to hold. It governs this panel too: a path's sight rows follow it, so
+      what is listed here is what is on the map. Going offline is a click away through the
+      features list, which is where it belongs
     - Back to collection / Back to path (for a sight) - ion-icon name="arrow-back-outline" -
       LAST in the row, in the slot the Close used to hold, and there is no Close: leaving a
       feature means going back, not shutting everything. A sight returns to its path's details,
@@ -414,10 +426,14 @@ FEATURE DETAIL PANEL
       unrecorded and movable
 - show name of ther feature
 - show details for marker/sight - coordinates, for path - snapping, distance, duration (for snapped paths)
-- in the detail panel the side action icons appear on CLICK, not on mouse over - a click on a row
-  shows its actions, a second click puts them away, and a press anywhere outside closes them.
-  The same from a mouse as from a tap. Hovering a row reveals nothing (a sight row still glows
-  its sight on the map, which is not a side action)
+- in the detail panel a mouse resting on a row shows its side actions, and they go when the
+  pointer leaves - the header row, the description, a tracing record, and the Sights and
+  Tracing data group rows alike. HOVER WINS while the pointer is on the row, so the click is
+  about whether they STAY once it has gone: a click pins them, a second click unpins, and a press
+  anywhere outside closes them. That click is what touch relies on, where there is no hover, so
+  the tap behaves exactly as it did
+    - a group row's click still expands and collapses the group; hover only brings out that row's
+      own actions
 - three colours say what state a feature is in. None of the backgrounds changes on hover, and the
   text keeps the panel's normal colour throughout:
     - GREY - the pointer is merely over the row: a grey glow on the map (rgba(130,130,130,.95)) and
@@ -467,7 +483,11 @@ FEATURE DETAIL PANEL
     - Set description - ion-icon name="pencil-outline"
 - a path's sights and its tracing data each fold behind ONE row, in this order: header, Sights,
   Tracing data, description. Both start collapsed, so the panel opens showing what the path IS
-  and its contents are one click away; every path is arrived at collapsed
+  and its contents are one click away; every path is arrived at collapsed - EXCEPT on the way back
+  from one of its own sights, which is returning to the path rather than arriving at it: the Sights
+  group stays open, so the user lands where they left. The same from the Back arrow and from the
+  breadcrumb's path step; the sight itself is not re-selected, since selecting a sight row frames
+  it and the way back is no place for the camera to move
     - the Sights row - "Sights", "2 sights"
     - the Tracing data row - "Tracing data", "3 records"
     - the icon on both is the collapse state, not the kind of thing inside (the row's own name
@@ -487,9 +507,13 @@ FEATURE DETAIL PANEL
 - the sight rows, revealed, are indented under their group - ion-icon name="pin-outline", name,
   coordinates; a hidden sight shows the eye-off mark. The path's detail panel is the only place
   sights are listed
-- a sight row behaves like a features-list row: mouse over glows that sight alone grey (no side
-  actions and no camera move), the first click selects it - soft blue row, side actions, framed
-  (zoom out only) - and the second click opens it. The same from a tap
+- a sight row behaves like a features-list row: mouse over glows that sight alone grey and shows
+  its side actions, the first click selects it - soft blue row, side actions kept, framed (zoom out
+  only) - a double click opens it and a slower second click flies to it. The same from a tap
+- the filter reaches inside a path's panel: a sight filtered out (Sights off, or the path's own
+  travel mode off) is not listed here either, and the Sights group row goes with the last of them.
+  It was the one place a filtered-out sight still showed, which made the filter look broken. The
+  group's own "Delete all sights" still means every sight the path has, and says the number
 - one thing glows at a time: an open path glows only itself (its line and vertices, not its sights),
   and pointing at a sight row hands the glow to that sight - leaving the row hands it back
 - the tracing records, revealed, are indented under their group, one row per completed tracing:
@@ -518,7 +542,8 @@ FEATURES LIST PANEL
 - opening on menu option "Features list"
 - on landscape - left sidebar
 - on portrait - peeking bottom sheet (peek lvl. 0. - height: 25dvh, mid lvl. 1. - height: 50dvh, expanded lvl. 2. - height: 75dvh)
-- action icons: Add, Sort by distance, Sort by name, Filter, Share, Offline map, Close/Up
+- action icons: Add, Sort by distance, Sort by name, Share, Offline map, Filter, Close/Up
+    - Filter sits last before the way out, the slot it holds in all three panels
     - Add - ion-icon name="add-outline" - a chooser: New marker, New path, Record path,
       Import features, New collection. All of these are in the side menu too, which keeps them;
       the row is the quick route while you are looking at features
@@ -531,6 +556,12 @@ FEATURES LIST PANEL
       toggles that used to sit in this row: Markers, Sights, Paths with the four travel modes
       (Free/Foot/Bike/Car - the icon each path row already shows) NESTED and indented under it,
       and Hidden features. Cancel discards, Apply commits
+      - the OFFLINE rows - Base map, Offline regions, Hidden regions - are not here: they are
+        offered in the offline maps panel, which lists the things they govern. That panel shows
+        BOTH sets, under a hairline, the features behind it being drawn all the same; this row's
+        dialog shows the feature rows alone
+      - so each Filter icon is tinted only for rows its own dialog offers: this one for the
+        feature rows, the offline panel's for either set
       - a modal of our own, not an IonAlert: Ionic's .alert-dark reaches the wrapper, title and
         inputs but not .alert-checkbox-label, so the labels were unreadable on the dark card;
         its button row was not ours to centre; and an alert will not let one checkbox drive
@@ -588,11 +619,21 @@ FEATURES LIST PANEL
     on a reload they are added LATE - the helper defers itself every 100 ms until the style has
     loaded. A pass that ran in between hid the path's vertices but found no layer to hide, which
     showed a path in a closed folder as a bare line with no start or end vertex
-- mouse over a row glows its feature GREY on the map and nothing else - no side actions, no camera
-  move, no change to the row's own background
-- the first click SELECTS the row: a soft blue background, its side actions, and the feature framed
-  and glowing blue on the map. The second click opens the feature details panel or enters the
-  folder, where it turns orange. The same from a tap
+- mouse over a row glows its feature GREY on the map and shows that row's SIDE ACTIONS, which go
+  again when the pointer leaves. No camera move, and no coloured background - the pointer says what
+  can be done with a row, it never says "selected". On touch there is no hover and the first tap
+  does the revealing, as it always did
+- the first click SELECTS the row: a soft blue background, its side actions kept there, and the
+  feature framed and glowing blue on the map
+- what the SECOND click does depends on how fast it came, measured from the click that selected the
+  row (300 ms, the window the rest of the app uses):
+    - a DOUBLE click opens the feature's detail panel, or enters the folder, where it turns orange
+    - a slower second click FLIES to the feature - the camera move the detail panel's rocket does,
+      panel-aware, without opening anything. On a folder it does nothing: a folder has no geometry
+      of its own, so there is nothing to fly to
+    - nothing is delayed to tell the two apart: at the second click the gap since the first is
+      already known. The same from a tap, where the double tap is the same gesture
+    - the row's own "Open" side action is still the spelled-out way in
 - nothing is draggable from the list: selecting a marker only lights and frames it, and selecting a
   path does not offer its sights either. A feature becomes draggable when its own detail panel is
   open - picking something out of a list should not be a way to move it by accident
@@ -612,25 +653,91 @@ OFFLINE MAPS PANEL
     - Sort by distance (asc/desc) - ion-icon name="radio-outline"
     - Sort by name (asc/desc) - ion-icon "text-outline"
     - Sort by date (asc/desc) - ion-icon name="time-outline"
-    - Show/Hide Base Map (toggle on/off for filtering) - ion-icon name="globe-outline"
-    - Show/Hide Regions (toggle on/off for filtering) - ion-icon name="map-outline"
+    - Update all - ion-icon name="refresh-outline" - the BASE MAP first (forced, since every
+      region sits on it; if it fails the run stops there rather than walking regions that will
+      fail too), then every region ONE AT A TIME, waiting for each download to finish before
+      starting the next. A region with no styles to update is skipped with its toast, a region
+      that never finished downloading is RETRIED as a fresh download rather than updated, and
+      Stop downloading ends the run rather than rolling on into the next region. It is live
+      whenever there is a base map or a region, and dead for the length of the run - faded with
+      its tooltip reading "Updating all…" rather than disabled, since a disabled button stops
+      firing the events its tooltip needs
+    - ONE DOWNLOAD AT A TIME, everywhere: the progress ring, the rectangle being drawn and both
+      backends each speak about a single download, and a second one started during the first does
+      not merely compete for bandwidth - its completion resolves the FIRST one's promise and
+      whoever was waiting walks on believing their own download finished. So every download - a
+      new region, a row's Update, the base map's own Update - takes its turn in a FIFO queue
+      - what waits shows a row of its own under the one downloading, reading "Queued", with the
+        same Stop control; stopping a queued download just drops it from the queue, no backend
+        having been told anything yet
+      - Update all enqueues ONE region at a time rather than all of them up front, which is what
+        puts a region added meanwhile immediately after the region in flight and before the rest
+        of the run - and what lets Stop end the run without discarding work the user queued
+      - a region added during a run is not then updated by it: anything that became current after
+        the run began is already fresh
+    - Filter - ion-icon name="filter-outline" - the same dialog the other two panels open, and the
+      ONLY place the offline rows are offered (Base map, Offline regions, Hidden regions), below
+      the feature rows and a hairline: the rows that govern offline maps belong to the panel that
+      lists them. It replaced the two show/hide toggles that used to sit here, which could say
+      less than it can. A panel emptied by it says so - "Offline maps are hidden by filters." -
+      and can switch them back on from here
+    - there is no Delete all regions icon: deleting three regions in a row offers it instead,
+      which is the moment the user has said what no button could ask
     - Add region - ion-icon "add-outline"
     - Back to features - ion-icon name="arrow-back-outline" - there is no Close: this panel took
       the features list's place to open (the two render independently and would otherwise stack),
       so leaving it returns to that list, at the folder it was left standing in, rather than onto
       a bare map. The same return the feature detail panel offers, and the same from every route
       in - the list's offline icon, a feature's offline action, or the side menu
+- a base map being downloaded or updated shows in the base map's OWN row - the progress and its
+  Stop in place of the tiles, size and date - never as a second row beside it. That holds for the
+  row's own Update, for Update all (whose first step it is) and for the very first download, where
+  there is nothing stored yet and the row stands on the strength of the download alone. A region
+  never had this trouble: its stored row is dropped by id while the downloading row stands in
+    - Stop there really stops it: the base map's id is remembered from its own progress events,
+      since the "region being downloaded" id deliberately skips base downloads - without it, Stop
+      cleared the panel while the download ran on unseen
 - showing base map if is it downloaded with number of tiles and size with
 - list of offline regions with number of tiles, size and date of download/update
 - side action for base map showing on mouseover / tap
     - Update - ion-icon name="refresh-outline" - when clicked show downloading circle
     - Delete - ion-icon name="trash-outline"
+- a download that FAILS or is STOPPED leaves its row behind, saying so in place of the tiles and
+  size: "Download failed" / "Download stopped", with only two side actions - Delete, and Download
+  to try again with the rectangle and styles it already has. Nothing to rename into use, nothing
+  to update, nothing drawn to hide
+    - the mark lives in the stored record (both the service worker and the Android download
+      service), so the row is still there after a restart. Before this, a failed download left the
+      record it wrote when it STARTED and nothing corrected it, so the region came back looking
+      complete - its full tile count and no bytes - while a stopped one deleted the record and
+      took the drawn rectangle with it
+    - a FAILED one reads at full strength and keeps its rectangle on the map: its partial tiles are
+      still there, and a retry picks up from them. A STOPPED one is DIMMED and off the map - its
+      tiles were purged, so the row is an empty placeholder - and selecting it does not move the
+      camera, there being nothing drawn to look at. No eye-off mark on either: they are not
+      hidden, they are unfinished, and there is nothing to unhide
+    - a failed or stopped UPDATE is different: the old tiles and the old record survive untouched,
+      so that region keeps its full row and its four actions, and only the toast reports it
+- a hidden region stays LISTED and dimmed, with the eye-off mark at the end of its row, exactly
+  as a hidden feature does in the features list - the row is where the eye to unhide it lives, so
+  taking the row away took the way back with it. It is off the map, and off the list only when the
+  filter's "Hidden regions" row says hidden ones are not wanted
+- an empty list says WHICH kind of empty: "Offline maps are hidden by filters." when the filter is
+  what emptied it, "No offline maps yet." when there is nothing
+- deleting three regions in a row offers "Delete all regions?"; three routing deletions in a row
+  offer "Delete all routing data?". The count resets when the kind changes, the offer fires once
+  and clears the count, and a run belongs to one visit to the panel
 - side icons actions for offline regions showing on mouseover / tap
     - Rename - ion-icon name="pencil-outline"
     - Update - ion-icon name="refresh-outline" - when clicked show downloading circle
     - Delete - ion-icon name="trash-outline"
 - restrict offline regions with estimating number of the tiles must be between 500 and 100 000
-- when region is clicked center map and adjust zoom to show rectangle of that region, do not close panel 
+- a region row follows the features list: the first click selects it and zooms out until its
+  rectangle is clear of the panel (never panning, never zooming in), and the panel stays open. A
+  slower second click FLIES to the rectangle; a double click does nothing, since a region has
+  nothing to open. The second click used to deselect, so letting a region go is now a press
+  elsewhere in the panel - a press on the map keeps it, so panning to look at the rectangle does
+  not drop it
 - when download is clicked on creating new offline region show offline maps panel with downloading circle
 - when close is clicked on creating new offline region show offline maps panel
 - only on Android: show Routings data with search icon that suggests data for current view

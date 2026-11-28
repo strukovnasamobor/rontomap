@@ -559,7 +559,7 @@ const PATH_MODES = [
   { key: "car", label: "Car" },
 ];
 
-function FilterModal({ isOpen, isDark, value, onCancel, onApply }) {
+function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply }) {
   const [draft, setDraft] = useState(value);
 
   // Re-seed whenever it opens, so a cancelled edit never leaks into the next one.
@@ -648,6 +648,33 @@ function FilterModal({ isOpen, isDark, value, onCancel, onApply }) {
           state={draft.hidden ? "on" : "off"}
           onToggle={() => setDraft((d) => ({ ...d, hidden: !d.hidden }))}
         />
+        {/* The offline rows govern the offline panel's list and the rectangles
+            it draws, so they are offered THERE - in the panel that lists
+            offline maps - and nowhere else. That panel shows both sets, the
+            features behind it being drawn all the same; the features list and
+            a feature's details show the feature rows alone. They keep their
+            meaning wherever they were last set; this is about where they can
+            be changed. */}
+        {showOfflineRows && (
+          <>
+            <div className="filter-modal-sep" />
+            <Row
+              label="Base map"
+              state={draft.baseMap ? "on" : "off"}
+              onToggle={() => setDraft((d) => ({ ...d, baseMap: !d.baseMap }))}
+            />
+            <Row
+              label="Offline regions"
+              state={draft.regions ? "on" : "off"}
+              onToggle={() => setDraft((d) => ({ ...d, regions: !d.regions }))}
+            />
+            <Row
+              label="Hidden regions"
+              state={draft.hiddenRegions ? "on" : "off"}
+              onToggle={() => setDraft((d) => ({ ...d, hiddenRegions: !d.hiddenRegions }))}
+            />
+          </>
+        )}
         <div className="filter-modal-buttons">
           <button type="button" className="filter-modal-button" onClick={onCancel}>
             Close
@@ -941,11 +968,20 @@ export default function Map() {
   const [featListFilter, setFeatListFilter] = useState({
     markers: true, sights: true, paths: true, hidden: true,
     modes: { free: true, foot: true, bike: true, car: true },
+    // The offline half of the same dialog: the base map row, the region rows
+    // and whether regions hidden one by one are listed at all.
+    baseMap: true, regions: true, hiddenRegions: true,
   });
-  // True when the filter is doing something, so the icon can say so.
-  const featListFiltered =
+  // True when the filter is doing something, so the icon can say so - split in
+  // two, because the offline panel's Filter button does not show the offline
+  // rows and so must not light up for them. One icon, one promise: it is orange
+  // only for rows the dialog it opens actually offers.
+  const featuresFiltered =
     !featListFilter.markers || !featListFilter.sights || !featListFilter.paths
     || !featListFilter.hidden || Object.values(featListFilter.modes).some((v) => !v);
+  const offlineFiltered =
+    !featListFilter.baseMap || !featListFilter.regions || !featListFilter.hiddenRegions;
+  const featListFiltered = featuresFiltered || offlineFiltered;
   // Which collection the features list is drilled into; null is the root list.
   // Folders nest to any depth, so this is the leaf of the trail on screen — the
   // list only ever shows one level and the breadcrumb walks back out.
@@ -961,6 +997,16 @@ export default function Map() {
   // or on the first tap — mirrors the feature-list row pattern.
   const [hoveredOfflineRowId, setHoveredOfflineRowId] = useState(null);
   const [detailsActionsOpen, setDetailsActionsOpen] = useState(false);
+  // Which row of the detail panel the pointer is on, so a mouse can show a
+  // row's side actions without clicking: "header" | "desc" | "sights" |
+  // "traces" | a record's id. The click states beside it still mean "keep them
+  // there", which is what a tap has to rely on and what holds them once the
+  // pointer has gone. Mouse only - touch keeps the tap it had.
+  const [hoveredDetailRow, setHoveredDetailRow] = useState(null);
+  const detailRowHover = (key) => ({
+    onPointerEnter: (e) => { if (e.pointerType === "mouse") setHoveredDetailRow(key); },
+    onPointerLeave: (e) => { if (e.pointerType === "mouse") setHoveredDetailRow((cur) => (cur === key ? null : cur)); },
+  });
   const [descActionsOpen, setDescActionsOpen] = useState(false);
   // Which tracing record row has its actions revealed, by record id.
   const [traceActionsOpenId, setTraceActionsOpenId] = useState(null);
@@ -974,6 +1020,9 @@ export default function Map() {
   // again is the only way to put either away, which is what keeps a group open
   // while the user works down it.
   const [sightsOpen, setSightsOpen] = useState(false);
+  // What the detail panel was showing before this, so coming BACK to a path
+  // from one of its sights can be told from arriving at it.
+  const prevSelectedFeatureRef = useRef(null);
   const [tracesOpen, setTracesOpen] = useState(false);
   // The path whose whole tracing history is about to be dropped, pending confirm.
   const [deleteTracesAlert, setDeleteTracesAlert] = useState(null);
@@ -989,6 +1038,18 @@ export default function Map() {
   // Whenever the features list opens, refresh the memoised item list so any
   // background mutations (creates, deletes, renames) are reflected immediately.
   const skipNextMoveBumpRef = useRef(false);
+  // Camera moves the APP made are not the user moving the map, and must not
+  // re-sort a distance-sorted list under the pointer or close a row's revealed
+  // actions. A boolean one-shot was not enough: a second app-driven move that
+  // INTERRUPTS the first leaves two moveends to come, the first of them eats
+  // the flag, and the second passes for a hand-moved map. So the suppression
+  // is a deadline - "ours until this moment" - which covers however many
+  // moveends the overlapping animations fire.
+  const skipMoveBumpUntilRef = useRef(0);
+  const suppressMoveBump = (ms) => {
+    const until = Date.now() + ms + 400;
+    if (until > skipMoveBumpUntilRef.current) skipMoveBumpUntilRef.current = until;
+  };
   // Set by map-click handlers right before setSelectedFeature so the details-open
   // zoom-out effect skips the next run — clicking a feature on the map should
   // leave the camera alone (user already sees what they clicked).
@@ -1191,6 +1252,10 @@ export default function Map() {
 
   // Offline maps state
   const [offlineRegions, setOfflineRegions] = useState([]);
+  // Mirrored for the Update all loop, which is async and would otherwise read
+  // the list as it was when the run started - the same device as
+  // openCollectionIdRef and featListFilterRef.
+  const offlineRegionsRef = useRef([]);
   const [showOfflineMapsPanel, setShowOfflineMapsPanel] = useState(false);
   const [isOfflineDownloadMode, setIsOfflineDownloadMode] = useState(false);
   const [offlineTileEstimate, setOfflineTileEstimate] = useState(null);
@@ -1204,8 +1269,37 @@ export default function Map() {
   // the SW message path and the native tileProgress path resolve it via the
   // unified offline-event handler, so base completion works on either backend.
   const baseDownloadResolveRef = useRef(null);
+  // The id of the base map record being downloaded, so Stop can name it.
+  const baseDownloadIdRef = useRef(null);
+  // The same for a REGION download. startRegionDownload only hands the work
+  // over - native resolves once the plugin has accepted it, web posts a message
+  // and returns - so without this "update all" would fire every region at once
+  // instead of one after another.
+  const regionDownloadResolveRef = useRef(null);
+  // ONE download at a time. The progress ring, the rectangle being drawn,
+  // isDownloading and the single regionDownloadResolveRef above all speak about
+  // a single download - a second one started while the first runs does not just
+  // compete for bandwidth, its completion event resolves the FIRST one's promise
+  // and whoever was waiting walks on believing their own download finished.
+  // So work asked for while a download is in flight waits its turn, FIFO.
+  // Rule: a job never enqueues. ensureBaseMap is called from inside the region
+  // jobs, so it stays direct - enqueueing from within a job would wait for a
+  // turn the job itself is holding.
+  const downloadQueueRef = useRef(Promise.resolve());
+  const queueSeqRef = useRef(0);
+  const droppedQueueRef = useRef(new Set());
+  // What is waiting, for the rows that say so: [{ id, name }].
+  const [queuedDownloads, setQueuedDownloads] = useState([]);
+  // True while Update all is working through the list, so the row actions do
+  // not offer a second run over the same regions.
+  const [updatingAllRegions, setUpdatingAllRegions] = useState(false);
   const [offlineDeleteAlert, setOfflineDeleteAlert] = useState(null);
   const [offlineBaseMap, setOfflineBaseMap] = useState(null);
+  // Mirrored for ensureBaseMap: an Update all run holds one closure for its
+  // whole length, so reading the state there said "no base map yet" long after
+  // one had arrived - and the base map was downloaded again before every single
+  // region. The ref is what the skip test reads.
+  const offlineBaseMapRef = useRef(null);
   const [offlineBaseDeleteAlert, setOfflineBaseDeleteAlert] = useState(false);
   const [offlineSort, setOfflineSort] = useState("dist-asc");
   // The selected offline row: a region id, "__base__" or "__downloading__".
@@ -1225,6 +1319,16 @@ export default function Map() {
     }
   });
   const [offlineDeleteAllAlert, setOfflineDeleteAllAlert] = useState(false);
+  const [routingDeleteAllAlert, setRoutingDeleteAllAlert] = useState(false);
+  // noteOfflineDelete is declared below the routing handlers, which are
+  // useCallbacks; a ref bridges the gap, as it does for applyFeatureVisibility.
+  const noteOfflineDeleteRef = useRef(null);
+  // Three deletions in a row say what no single button asked: that the user is
+  // clearing the lot. The features list offers the same thing at the same
+  // count (deleteRunRef); this one is separate because offline deletions are
+  // confirmed by a dialog rather than queued with an undo, so there is nothing
+  // to take back and no pending state to read. { kind: "region" | "routing" }.
+  const offlineDeleteRunRef = useRef({ kind: null, count: 0 });
   // Bridge for the map click handler, which is set up once.
   const selectOfflineRegionRef = useRef(null);
   const [selectedRoutingSubId, setSelectedRoutingSubId] = useState(null);
@@ -1406,7 +1510,11 @@ export default function Map() {
     delta: 10,
   });
 
-  const menuRefCallback = useCallback((el) => {
+  // Places the map context menu: inside the viewport, and clear of the open
+  // panel. Split out of the ref callback so it can be re-run whenever the
+  // panel's geometry changes under a menu that is already up - a sheet dragged
+  // to another level, an orientation change, a panel opening late.
+  const placeMenu = useCallback((el) => {
     if (!el) return;
     // Reset so the element can expand to its natural size before measuring
     el.style.maxHeight = "";
@@ -1427,10 +1535,13 @@ export default function Map() {
     // sidebar's right side in landscape. The ref can briefly point at a panel
     // that has just unmounted, hence the connected/size check.
     const panel = featurePanelRef.current;
+    const portrait = window.matchMedia("(orientation: portrait)").matches;
+    let panelRect = null;
     if (panel?.isConnected) {
       const pr = panel.getBoundingClientRect();
       if (pr.width > 0 && pr.height > 0) {
-        if (window.matchMedia("(orientation: portrait)").matches) {
+        panelRect = pr;
+        if (portrait) {
           bottomLimit = Math.min(bottomLimit, pr.top - PAD);
         } else {
           leftLimit = Math.max(leftLimit, pr.right + PAD);
@@ -1468,7 +1579,48 @@ export default function Map() {
     }
 
     el.style.transform = `translate(${translateX}, ${translateY})`;
+
+    // Everything above is an ESTIMATE: it works from the menu's natural height,
+    // and capping maxHeight changes that height after the fact. So look at
+    // where the menu actually landed and, if it still crosses the panel, push
+    // it clear - up in portrait, right in landscape. That turns "should not
+    // overlap the panel" from arithmetic into a guarantee, whatever the
+    // estimate got wrong.
+    if (!panelRect) return;
+    const landed = el.getBoundingClientRect();
+    const crosses =
+      landed.right > panelRect.left && landed.left < panelRect.right
+      && landed.bottom > panelRect.top && landed.top < panelRect.bottom;
+    if (!crosses) return;
+    let fixX = 0;
+    let fixY = 0;
+    if (portrait) {
+      // Lift it so its foot sits above the panel; if the band above the panel
+      // is shorter than the menu, cap it there and pin it to the top edge.
+      const band = panelRect.top - PAD - PAD;
+      if (landed.height > band) {
+        el.style.maxHeight = `${Math.max(band, 80)}px`;
+        fixY = PAD - landed.top;
+      } else {
+        fixY = (panelRect.top - PAD) - landed.bottom;
+      }
+    } else {
+      fixX = (panelRect.right + PAD) - landed.left;
+      const over = (landed.right + fixX) - (vw - PAD);
+      if (over > 0) fixX -= over;
+    }
+    if (fixX || fixY) {
+      el.style.transform =
+        `translate(calc(${translateX} + ${Math.round(fixX)}px), calc(${translateY} + ${Math.round(fixY)}px))`;
+    }
   }, []);
+
+  // The element itself, so a menu already on screen can be placed again.
+  const menuElRef = useRef(null);
+  const menuRefCallback = useCallback((el) => {
+    menuElRef.current = el;
+    placeMenu(el);
+  }, [placeMenu]);
 
   // Add or update the name label on a marker element
   const updateMarkerLabel = (marker) => {
@@ -5851,8 +6003,21 @@ export default function Map() {
     setSightActionsOpen(null);
     setHoveredSight(null);
     // Every path is arrived at collapsed, so the panel opens showing what the
-    // path is rather than everything it holds.
-    setSightsOpen(false);
+    // path is rather than everything it holds - EXCEPT on the way back from
+    // one of its own sights, which is not arriving at the path but returning
+    // to it: the group the sight was opened from stays open, so the user lands
+    // where they left. Keyed on where the panel came from rather than on the
+    // Back button, so the breadcrumb's path step behaves the same way.
+    // The sight itself is not re-selected: selecting a sight row frames it,
+    // and the way back is no place for the camera to move.
+    const prev = prevSelectedFeatureRef.current;
+    prevSelectedFeatureRef.current = selectedFeature;
+    const backFromOwnSight = !!prev
+      && prev.type === "marker"
+      && !!prev.marker?._sightPath
+      && selectedFeature?.type === "path"
+      && selectedFeature.path === prev.marker._sightPath;
+    setSightsOpen(backFromOwnSight);
     setTracesOpen(false);
     if (!selectedFeature || !mapRef.current) return;
     if (skipNextDetailsZoomRef.current) {
@@ -5972,6 +6137,33 @@ export default function Map() {
     };
   }, [selectedFeature, showFeaturesList, showOfflineMapsPanel, sheetLevel]);
 
+  // A menu that is already up has to keep out of the panel's way as the panel
+  // moves: the ref callback runs once, on mount, so a sheet dragged to another
+  // level, a panel opening late or an orientation change would otherwise leave
+  // the menu where it was. Same measuring discipline as the toast above - now,
+  // after the commit, and again once the 0.3s sheet transition has settled.
+  useEffect(() => {
+    if (!mapClickMenu) return;
+    const place = () => placeMenu(menuElRef.current);
+    place();
+    const raf = requestAnimationFrame(place);
+    const tid = setTimeout(place, 340);
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined" && featurePanelRef.current) {
+      ro = new ResizeObserver(place);
+      ro.observe(featurePanelRef.current);
+    }
+    window.addEventListener("resize", place);
+    window.addEventListener("orientationchange", place);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(tid);
+      ro?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("orientationchange", place);
+    };
+  }, [mapClickMenu, placeMenu, selectedFeature, showFeaturesList, showOfflineMapsPanel, sheetLevel]);
+
   // Android: paint the system nav-bar background to match the feature panel in
   // portrait mode so the panel appears to extend through the nav buttons area.
   // Transparent otherwise (no panel, or landscape where the panel is a side sheet).
@@ -6017,6 +6209,7 @@ export default function Map() {
         skipNextMoveBumpRef.current = false;
         return;
       }
+      if (Date.now() < skipMoveBumpUntilRef.current) return;
       // A hand-moved map closes the header's and description's revealed
       // actions. A selected row stays selected: the map is moved to look at
       // what the row selected, or to make room to drag it.
@@ -6060,6 +6253,7 @@ export default function Map() {
       // Only a press elsewhere in the panel lets a row go. A press on the map
       // pans it or drags the selected feature, and both keep the selection.
       if (t.closest?.(".panel") && !t.closest(".panel-list-item")) {
+        resetRowClick();
         setSelectedFeatureListRef(null);
       }
     };
@@ -6070,6 +6264,27 @@ export default function Map() {
       document.removeEventListener("touchstart", onDocDown);
     };
   }, [selectedFeatureListRef]);
+
+  // The same for a selected offline region. Its second click used to deselect
+  // it; that click flies to the region now, so letting go has to live where a
+  // list row's does - a press elsewhere in the panel. A press on the map still
+  // keeps it, so panning to look at the rectangle does not drop it.
+  useEffect(() => {
+    if (!shownRegionId) return;
+    const onDocDown = (e) => {
+      const t = e.target;
+      if (t.closest?.(".panel") && !t.closest(".panel-list-item")) {
+        resetRowClick();
+        setShownRegionId(null);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("touchstart", onDocDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("touchstart", onDocDown);
+    };
+  }, [shownRegionId]);
 
   const handleCenterToMarker = () => {
     mapRef.current.easeTo({
@@ -8221,6 +8436,63 @@ export default function Map() {
     return out;
   };
 
+  // Fly or ease to anything a panel or a menu can point at, given its
+  // coordinates: one coordinate is dived at, a set is framed. Panel-aware
+  // through getPanelOffset, so the target lands in the middle of the part of
+  // the map the panel does NOT cover - which is the whole point of having one
+  // of these rather than a bare easeTo at the container centre.
+  // padding is zeroed rather than left alone: nothing sets map.padding today,
+  // but a stale value would silently fight the offset, and the map context
+  // menu's handlers have always cleared it.
+  const NO_PADDING = { top: 0, bottom: 0, left: 0, right: 0 };
+
+  const coordsBounds = (coords) => {
+    const bounds = new mapboxgl.LngLatBounds();
+    coords.forEach((c) => bounds.extend(c));
+    return bounds;
+  };
+
+  const flyToCoords = (coords, { zoom = 18, duration = 1500 } = {}) => {
+    const map = mapRef.current;
+    if (!map || !coords?.length) return;
+    // The move is ours, not the user's: a distance-sorted list must not
+    // reorder its rows under the pointer when the camera lands.
+    suppressMoveBump(duration);
+    if (coords.length === 1) {
+      map.flyTo({ center: coords[0], zoom, offset: getPanelOffset(), padding: NO_PADDING, duration });
+      return;
+    }
+    // Compute the target camera with cameraForBounds, then flyTo that camera
+    // with `offset` instead of `padding`. fitBounds animates the padding
+    // transition itself, which collides with the fly-arc's low-zoom apex and
+    // makes the map glitch - mirroring the single-coordinate path sidesteps it.
+    const pp = getPanelPaddingForFitBounds();
+    const cam = map.cameraForBounds(coordsBounds(coords), {
+      padding: { top: 60, bottom: (pp.bottom || 0) + 60, left: (pp.left || 0) + 60, right: 60 },
+      bearing: map.getBearing(),
+      pitch: map.getPitch(),
+    });
+    if (!cam) return;
+    map.flyTo({
+      center: cam.center,
+      zoom: cam.zoom,
+      bearing: cam.bearing,
+      pitch: cam.pitch,
+      offset: getPanelOffset(),
+      padding: NO_PADDING,
+      duration,
+    });
+  };
+
+  // Centring holds the zoom; several coordinates are centred on their middle.
+  const centerToCoords = (coords, { duration = 500 } = {}) => {
+    const map = mapRef.current;
+    if (!map || !coords?.length) return;
+    suppressMoveBump(duration);
+    const center = coords.length === 1 ? coords[0] : coordsBounds(coords).getCenter();
+    map.easeTo({ center, offset: getPanelOffset(), padding: NO_PADDING, duration });
+  };
+
   // What the details panel has to keep in view. A sight selects as a marker, so
   // it needs no case of its own.
   const featureMapCoords = (feature) => {
@@ -8229,6 +8501,29 @@ export default function Map() {
       return [[ll.lng, ll.lat]];
     }
     if (feature?.type === "path") return pathMapCoords(feature.path);
+    return [];
+  };
+
+  // A region occupies its rectangle. The base map covers the world and a
+  // download in flight has no bounds yet, so both frame nothing - the same
+  // "nothing to show" a folder row gives back.
+  const regionMapCoords = (region) => {
+    if (!region || region.id === "__base__") return [];
+    // A stopped region is deliberately not drawn, so framing or flying to it
+    // would land the user on blank map.
+    if (region.incomplete === "stopped") return [];
+    if (region.north != null) {
+      return [
+        [region.west, region.north],
+        [region.east, region.north],
+        [region.east, region.south],
+        [region.west, region.south],
+      ];
+    }
+    if (region.bbox) {
+      const [w, so, e, n] = region.bbox;
+      return [[w, n], [e, n], [e, so], [w, so]];
+    }
     return [];
   };
 
@@ -8272,13 +8567,13 @@ export default function Map() {
       if (dx > availW) { ratio = Math.max(ratio, dx / availW); outside = true; }
       if (dy > availH) { ratio = Math.max(ratio, dy / availH); outside = true; }
     }
-    // Only arm the move-bump guard when a move actually follows: it is a
-    // one-shot, and a move that never happens would leave it to swallow the
-    // user's next real pan.
+    // Only arm the move-bump guard when a move actually follows: it holds for
+    // as long as the move lasts, and a move that never happens would leave it
+    // to swallow the user's next real pan.
     if (!outside) return;
     const dz = Math.log2(ratio);
     const newZoom = Math.max(map.getMinZoom(), map.getZoom() - dz - 0.1);
-    skipNextMoveBumpRef.current = true;
+    suppressMoveBump(500);
     // Zoom around the unobstructed-center pixel without touching center or
     // padding — avoids the low-zoom clamping jolt that a padding change
     // causes when the world bounds are already in view.
@@ -8293,70 +8588,12 @@ export default function Map() {
 
   const handleFeatureFlyTo = () => {
     if (!selectedFeature) return;
-    const map = mapRef.current;
-    if (selectedFeature.type === "marker") {
-      const marker = selectedFeature.marker;
-      map.flyTo({
-        center: marker.getLngLat(),
-        zoom: 18,
-        offset: getPanelOffset(),
-        duration: 1500,
-      });
-    } else if (selectedFeature.type === "path") {
-      const path = selectedFeature.path;
-      if (path.vertices.length > 0) {
-        const bounds = new mapboxgl.LngLatBounds();
-        if (path.snappedSegments) {
-          path.snappedSegments.forEach((seg) => seg.coords.forEach((c) => bounds.extend(c)));
-        } else {
-          path.vertices.forEach((v) => bounds.extend(v.lngLat));
-        }
-        // Compute the target camera with cameraForBounds, then flyTo that
-        // camera with `offset` instead of `padding`. fitBounds animates the
-        // padding transition itself, which collides with the fly-arc's
-        // low-zoom apex and makes the map glitch — mirroring the marker
-        // path sidesteps that.
-        const pp = getPanelPaddingForFitBounds();
-        const cam = map.cameraForBounds(bounds, {
-          padding: { top: 60, bottom: (pp.bottom || 0) + 60, left: (pp.left || 0) + 60, right: 60 },
-          bearing: map.getBearing(),
-          pitch: map.getPitch(),
-        });
-        if (cam) {
-          map.flyTo({
-            center: cam.center,
-            zoom: cam.zoom,
-            bearing: cam.bearing,
-            pitch: cam.pitch,
-            offset: getPanelOffset(),
-            duration: 1500,
-          });
-        }
-      }
-    }
+    flyToCoords(featureMapCoords(selectedFeature));
   };
 
   const handleFeatureCenterTo = () => {
     if (!selectedFeature) return;
-    const offset = getPanelOffset();
-    if (selectedFeature.type === "marker") {
-      mapRef.current.easeTo({
-        center: selectedFeature.marker.getLngLat(),
-        offset,
-        duration: 500,
-      });
-    } else if (selectedFeature.type === "path") {
-      const path = selectedFeature.path;
-      if (path.vertices.length === 0) return;
-      const map = mapRef.current;
-      const bounds = new mapboxgl.LngLatBounds();
-      if (path.snappedSegments) {
-        path.snappedSegments.forEach((seg) => seg.coords.forEach((c) => bounds.extend(c)));
-      } else {
-        path.vertices.forEach((v) => bounds.extend(v.lngLat));
-      }
-      map.easeTo({ center: bounds.getCenter(), offset, duration: 500 });
-    }
+    centerToCoords(featureMapCoords(selectedFeature));
   };
 
   const handleFeatureNavigateTo = () => {
@@ -8435,6 +8672,18 @@ export default function Map() {
   // The sights a path still has: one pending deletion is already off the map
   // for the undo window, so the panel must not go on listing or counting it.
   const livingSights = (path) => (path?.sights || []).filter((s) => !s._pendingDelete);
+
+  // The sights the panel may SHOW. The path's own panel was the one place a
+  // filtered-out sight still appeared, which made the filter look broken: the
+  // same sight was gone from the map and from the features list but still
+  // listed here. The type test is the one the map uses (a sight has no mode of
+  // its own, so it follows its path's); the hidden test is the one the features
+  // list uses, since hiding is about listing, not about drawing.
+  const visibleSights = (path) => {
+    const f = featListFilter;
+    if (!f.sights || !f.paths || !pathModeAllowed(f, path)) return [];
+    return livingSights(path).filter((s) => f.hidden || !s._hidden);
+  };
 
   // True when every one of the path's sights is hidden, which is what decides
   // whether the group action shows them or hides them. Not a per-sight toggle in
@@ -8861,6 +9110,7 @@ export default function Map() {
   // scroll position is preserved, and the details panel inherits the current
   // sheet level.
   const openFeatureListItem = (item) => {
+    resetRowClick();
     setSelectedFeatureListRef(null);
     setHoveredListRef(null);
     // Activating a collection means entering it, not opening a details panel.
@@ -8908,11 +9158,12 @@ export default function Map() {
     };
   };
 
-  // Hovering a row with a mouse lights its feature and nothing more. The first
-  // click — or tap, touch having no hover — selects the row: its side actions
-  // show, the map zooms out until the feature is clear of the panel, and the
-  // feature stays lit and movable for as long as the row stays selected. Only
-  // the second click opens. Moving the map leaves the selection alone.
+  // Hovering a row with a mouse lights its feature and shows its side actions.
+  // The first click - or tap, touch having no hover - selects the row: a blue
+  // row, the feature lit blue, and the map zoomed out until it is clear of the
+  // panel. What the SECOND click does depends on how fast it came: a double
+  // click opens the feature or enters the folder, a slower one flies to it.
+  // Moving the map leaves the selection alone.
   const selectFeatureListRow = (row) => {
     setSelectedFeatureListRef(row.ref);
     const coords = rowMapCoords(row);
@@ -8920,8 +9171,22 @@ export default function Map() {
   };
 
   const handleRowClick = (row) => {
-    if (selectedFeatureListRef === row.ref) openFeatureListItem(row);
-    else selectFeatureListRow(row);
+    // Stamped on every click, but only ever read while the row is already
+    // selected - which is the only state in which fast-versus-slow means
+    // anything.
+    const fast = isFastSecondClick(row.ref);
+    if (selectedFeatureListRef !== row.ref) {
+      selectFeatureListRow(row);
+      return;
+    }
+    if (fast) {
+      openFeatureListItem(row);
+      return;
+    }
+    // A folder has no geometry of its own, so rowMapCoords gives nothing back
+    // and the camera holds still: the slow second click on a folder does
+    // nothing at all, which is what it should do.
+    flyToCoords(rowMapCoords(row));
   };
 
   // The lit state of the list's rows, held here rather than set and unset by
@@ -8952,17 +9217,24 @@ export default function Map() {
   // hovered or selected sight instead of the whole path; the sights of an open
   // path are already movable.
   const handleSightRowClick = (sight) => {
-    if (sightActionsOpen === sight) {
+    const fast = isFastSecondClick(sight);
+    if (sightActionsOpen !== sight) {
+      setSightActionsOpen(sight);
+      const ll = sight.getLngLat();
+      zoomOutToFitCoords([[ll.lng, ll.lat]]);
+      return;
+    }
+    if (fast) {
       openSightRow(sight);
       return;
     }
-    setSightActionsOpen(sight);
     const ll = sight.getLngLat();
-    zoomOutToFitCoords([[ll.lng, ll.lat]]);
+    flyToCoords([[ll.lng, ll.lat]]);
   };
 
   // Shared by the row click and the row's own Open action.
   const openSightRow = (sight) => {
+    resetRowClick();
     setSightActionsOpen(null);
     setHoveredSight(null);
     setSelectedFeature({ type: "marker", marker: sight });
@@ -8976,6 +9248,24 @@ export default function Map() {
   // hover having revealed the row already.
   const lastPointerTypeRef = useRef("mouse");
   const noteRowPointer = (e) => { lastPointerTypeRef.current = e.pointerType; };
+
+  // A second click on an already selected row means two different things, told
+  // apart by nothing but the gap since the click that selected it: inside the
+  // double-click window it OPENS the row, after it the camera FLIES to what the
+  // row stands for. Read at the moment of the second click, so neither action
+  // waits on a timer - and the same from a mouse as from a finger, where the
+  // double tap is the same gesture.
+  // 300 ms is the window the rest of the file already uses (useDoubleTap, and
+  // the marker element's own click debounce).
+  const ROW_DBL_MS = 300;
+  const lastRowClickRef = useRef({ key: null, at: 0 });
+  const isFastSecondClick = (key) => {
+    const now = Date.now();
+    const prev = lastRowClickRef.current;
+    lastRowClickRef.current = { key, at: now };
+    return prev.key === key && now - prev.at <= ROW_DBL_MS;
+  };
+  const resetRowClick = () => { lastRowClickRef.current = { key: null, at: 0 }; };
 
   // True when the click was the touch tap that revealed the row, in which case
   // it has done its job and the row's own action must not run.
@@ -9150,12 +9440,13 @@ export default function Map() {
     document.addEventListener("mouseup", onUp);
   };
 
+  // This menu deliberately leaves the features list and the detail panel open,
+  // so its camera actions run with the panel on screen and have to account for
+  // it exactly as the in-panel ones do - otherwise "centre here" puts the
+  // clicked point under the bottom sheet or behind the sidebar.
   const handleCenterHere = () => {
-    mapRef.current.easeTo({
-      center: mapClickMenu.lngLat,
-      padding: { top: 0, bottom: 0, left: 0, right: 0 },
-      duration: 500,
-    });
+    const ll = mapClickMenu.lngLat;
+    centerToCoords([[ll.lng, ll.lat]]);
     setMapClickMenu(null);
   };
 
@@ -9168,12 +9459,8 @@ export default function Map() {
       z < 16 ? 18 :
       z < 20 ? 22 :
       z;
-    map.flyTo({
-      center: mapClickMenu.lngLat,
-      zoom: targetZoom,
-      padding: { top: 0, bottom: 0, left: 0, right: 0 },
-      duration: 1500,
-    });
+    const ll = mapClickMenu.lngLat;
+    flyToCoords([[ll.lng, ll.lat]], { zoom: targetZoom });
     setMapClickMenu(null);
   };
 
@@ -10912,40 +11199,13 @@ export default function Map() {
   const handleCenterToPath = () => {
     const path = mapClickMenu.path;
     setMapClickMenu(null);
-    if (!path || path.vertices.length === 0) return;
-    const map = mapRef.current;
-    const bounds = new mapboxgl.LngLatBounds();
-    if (path.snappedSegments) {
-      path.snappedSegments.forEach((seg) => seg.coords.forEach((c) => bounds.extend(c)));
-    } else {
-      path.vertices.forEach((v) => bounds.extend(v.lngLat));
-    }
-    map.easeTo({
-      center: bounds.getCenter(),
-      padding: { top: 0, bottom: 0, left: 0, right: 0 },
-      duration: 500,
-    });
+    centerToCoords(pathMapCoords(path));
   };
 
   const handleFlyToPath = () => {
     const path = mapClickMenu.path;
     setMapClickMenu(null);
-    if (!path) return;
-    const map = mapRef.current;
-    if (path.vertices.length > 0) {
-      const bounds = new mapboxgl.LngLatBounds();
-      if (path.snappedSegments) {
-        path.snappedSegments.forEach((seg) => seg.coords.forEach((c) => bounds.extend(c)));
-      } else {
-        path.vertices.forEach((v) => bounds.extend(v.lngLat));
-      }
-      map.fitBounds(bounds, {
-        padding: 60,
-        bearing: map.getBearing(),
-        pitch: map.getPitch(),
-        duration: 1500,
-      });
-    }
+    flyToCoords(pathMapCoords(path));
   };
 
   const handleAddSight = () => {
@@ -11031,7 +11291,9 @@ export default function Map() {
         }
       });
       setOfflineBaseMap(base);
+      offlineBaseMapRef.current = base;
       setOfflineRegions(userRegions);
+      offlineRegionsRef.current = userRegions;
       return userRegions;
     };
     try {
@@ -11078,6 +11340,12 @@ export default function Map() {
         baseDownloadResolveRef.current = null;
       }
     };
+    const resolveRegion = (ok) => {
+      if (regionDownloadResolveRef.current) {
+        regionDownloadResolveRef.current(ok);
+        regionDownloadResolveRef.current = null;
+      }
+    };
     const handleOfflineEvent = (data) => {
       if (!data || !data.type) return;
       if (data.type === "DOWNLOAD_PROGRESS") {
@@ -11088,6 +11356,11 @@ export default function Map() {
         }
         setDownloadProgress(data);
         if (data.regionId != null && !data.isBase) setCurrentDownloadRegionId(data.regionId);
+        // The base map's id, which currentDownloadRegionId deliberately skips -
+        // it means "the region being downloaded". Without it, Stop on a base
+        // download told the backend nothing and only cleared the panel, leaving
+        // the download running unseen.
+        if (data.regionId != null && data.isBase) baseDownloadIdRef.current = data.regionId;
         if (data.complete) {
           if (data.isBase) {
             // Base map finished — let ensureBaseMap's promise proceed.
@@ -11117,6 +11390,7 @@ export default function Map() {
             setDownloadingRegion(null);
             showToast("Offline map ready.", 3000);
             refreshOfflineRegions().then(() => setShowOfflineMapsPanel(true));
+            resolveRegion(true);
           }
         }
       } else if (data.type === "DOWNLOAD_CANCELLED") {
@@ -11127,6 +11401,9 @@ export default function Map() {
         setCurrentDownloadRegionId(null);
         setDownloadingRegion(null);
         resolveBase(false);
+        // A cancelled download stops an Update all run rather than rolling on
+        // into the next region: Stop meant stop.
+        resolveRegion(false);
         refreshOfflineRegions();
       } else if (data.type === "DOWNLOAD_ERROR") {
         console.warn(
@@ -11138,6 +11415,11 @@ export default function Map() {
         setCurrentDownloadRegionId(null);
         setDownloadingRegion(null);
         resolveBase(false);
+        resolveRegion(false);
+        // The backend has just marked the record "failed"; without this the
+        // row would simply vanish and only come back the next time something
+        // else refreshed the list.
+        refreshOfflineRegions();
         showToast("Download failed.", 3000);
       } else if (data.type === "REGION_DELETED") {
         console.info(`[offline] region deleted id=${data.regionId}`);
@@ -11268,10 +11550,25 @@ export default function Map() {
     try {
       await OfflineRouting.deleteRoutingData({ regionId });
       refreshRoutingRegions();
+      noteOfflineDeleteRef.current?.(
+        "routing",
+        routingRegions.filter((r) => r.id !== regionId).length,
+      );
     } catch (err) {
       console.warn("deleteRoutingData failed", err);
     }
-  }, [refreshRoutingRegions]);
+  }, [refreshRoutingRegions, routingRegions]);
+
+  // Every installed routing region, offered after three deletions in a row.
+  const confirmDeleteAllRoutingRegions = useCallback(async () => {
+    setRoutingDeleteAllAlert(false);
+    offlineDeleteRunRef.current = { kind: null, count: 0 };
+    if (!isNativeAndroid()) return;
+    for (const r of routingRegions) {
+      await OfflineRouting.deleteRoutingData({ regionId: r.id }).catch(() => {});
+    }
+    refreshRoutingRegions();
+  }, [routingRegions, refreshRoutingRegions]);
 
   const handleCancelRoutingDownload = useCallback(async () => {
     if (!isNativeAndroid()) return;
@@ -11575,6 +11872,32 @@ export default function Map() {
     setShowOfflineMapsPanel(true);
   };
 
+  // Chains onto the tail of the queue and hands back the job's own result, so
+  // every caller still awaits its own download exactly as it did.
+  const enqueueDownload = ({ name, run }) => {
+    const id = `q${++queueSeqRef.current}`;
+    setQueuedDownloads((q) => [...q, { id, name }]);
+    const task = downloadQueueRef.current.then(async () => {
+      setQueuedDownloads((q) => q.filter((j) => j.id !== id));
+      // Stopped while it was still waiting: nothing has reached a backend, so
+      // there is nothing to undo - it simply never runs.
+      if (droppedQueueRef.current.has(id)) {
+        droppedQueueRef.current.delete(id);
+        return false;
+      }
+      return run();
+    });
+    // The tail must not inherit a rejection, or every later job would be
+    // skipped by it.
+    downloadQueueRef.current = task.then(() => {}, () => {});
+    return task;
+  };
+
+  const dropQueuedDownload = (id) => {
+    droppedQueueRef.current.add(id);
+    setQueuedDownloads((q) => q.filter((j) => j.id !== id));
+  };
+
   const startRegionDownload = async (region, tileUrls, opts = {}) => {
     if (isNativeAndroid()) {
       try {
@@ -11605,8 +11928,9 @@ export default function Map() {
   };
 
   const ensureBaseMap = useCallback(async ({ force = false } = {}) => {
-    if (!force && offlineBaseMap && offlineBaseMap.version === BASE_MAP_VERSION) {
-      console.info(`[offline base] already present v${offlineBaseMap.version}, skipping`);
+    const present = offlineBaseMapRef.current ?? offlineBaseMap;
+    if (!force && present && present.version === BASE_MAP_VERSION) {
+      console.info(`[offline base] already present v${present.version}, skipping`);
       return true;
     }
     if (force) {
@@ -11662,7 +11986,7 @@ export default function Map() {
     // Resolution is driven by the unified offline-event handler (which calls
     // baseDownloadResolveRef on base complete/error), so this works for both
     // the SW and the native backend.
-    return new Promise((resolve) => {
+    const ok = await new Promise((resolve) => {
       baseDownloadResolveRef.current = resolve;
       if (isNativeAndroid()) {
         TileDownload.downloadBaseMap({ region: baseRegion, tileUrls: urls }).catch((e) => {
@@ -11681,11 +12005,29 @@ export default function Map() {
         });
       }
     });
+    // Known the instant it lands, rather than when the list refresh gets back:
+    // an Update all asks for the next region immediately, and that region's own
+    // check would otherwise still see no base map and download it all again.
+    if (ok) offlineBaseMapRef.current = { ...baseRegion, updatedAt: Date.now() };
+    return ok;
   }, [offlineBaseMap, refreshOfflineRegions]);
 
   const handleConfirmOfflineDownload = async () => {
     const b = getOfflineRectBounds();
     if (!b) return;
+    setIsOfflineDownloadMode(false);
+    setShowOfflineMapsPanel(true);
+    // Named before it is queued, so a row can say what is waiting; the same
+    // name the region itself will carry.
+    const queuedName = `Region ${((b.north + b.south) / 2).toFixed(3)}, ${((b.east + b.west) / 2).toFixed(3)}`;
+    return enqueueDownload({
+      name: queuedName,
+      run: () => runOfflineDownload(b),
+    });
+  };
+
+  // One new region, from the rectangle just drawn. Runs when the queue says so.
+  const runOfflineDownload = async (b) => {
     const selectedKeys = Object.keys(MAP_STYLE_IDS);
     const styleConfigs = buildOfflineStyleConfigs();
 
@@ -11693,14 +12035,13 @@ export default function Map() {
 
     setIsDownloading(true);
     setDownloadProgress({ done: 0, total: 1, percent: 0 });
-    setIsOfflineDownloadMode(false);
 
     const baseOk = await ensureBaseMap();
     if (!baseOk) {
       setIsDownloading(false);
       setDownloadProgress(null);
       showToast("Base map download failed.", 2500);
-      return;
+      return false;
     }
 
     let urls = [];
@@ -11721,7 +12062,7 @@ export default function Map() {
       setIsDownloading(false);
       setDownloadProgress(null);
       showToast("Failed to prepare download.", 2500);
-      return;
+      return false;
     }
 
     const centerLat = (b.north + b.south) / 2;
@@ -11744,31 +12085,42 @@ export default function Map() {
     downloadingRegionRef.current = region;
     setShowOfflineMapsPanel(true);
 
-    const ok = await startRegionDownload(region, urls);
+    // Waits for the tiles to land, not just for the download to be handed over,
+    // so the next job in the queue cannot start on top of this one.
+    const ok = await new Promise((resolve) => {
+      regionDownloadResolveRef.current = resolve;
+      startRegionDownload(region, urls).then((started) => {
+        if (!started) {
+          regionDownloadResolveRef.current = null;
+          resolve(false);
+        }
+      });
+    });
     if (!ok) {
       setDownloadingRegion(null);
-      return;
+      return false;
     }
+    return true;
   };
 
   // A click on a region row or its rectangle selects it, zooming out — only
   // ever out — until it is clear of the panel. Clicking the selected one again
   // lets it go. The base map covers the world, so it selects without moving.
+  // A region row follows the features list: the first click selects it and
+  // frames its rectangle, a slow second click flies to it. There is nothing to
+  // open, so a double click does nothing - and since the second click no longer
+  // deselects, letting a region go is a press elsewhere in the panel, as it is
+  // for a list row.
   const selectOfflineRegion = (region) => {
+    const fast = isFastSecondClick(region.id);
     setSelectedRoutingSubId(null);
     setRoutingExpanded(false);
     if (shownRegionId === region.id) {
-      setShownRegionId(null);
+      if (!fast) flyToCoords(regionMapCoords(region));
       return;
     }
     setShownRegionId(region.id);
-    if (region.id === "__base__" || region.north == null) return;
-    zoomOutToFitCoords([
-      [region.west, region.north],
-      [region.east, region.north],
-      [region.east, region.south],
-      [region.west, region.south],
-    ]);
+    zoomOutToFitCoords(regionMapCoords(region));
   };
   selectOfflineRegionRef.current = (id) => {
     const region = id === "__downloading__"
@@ -11794,12 +12146,6 @@ export default function Map() {
     });
   };
 
-  // Hides every region while any is still showing; shows them all once none is.
-  const anyRegionShown = offlineRegions.some((r) => !hiddenRegionIds.has(r.id));
-  const toggleAllRegionsHidden = () => {
-    setHiddenRegionIds(anyRegionShown ? new Set(offlineRegions.map((r) => r.id)) : new Set());
-  };
-
   // Every region that is not hidden is drawn while the panel is open, and so is
   // the one still downloading, as an orange rectangle that glows grey under the
   // pointer and blue while selected — the colours of the features list's glow.
@@ -11810,7 +12156,14 @@ export default function Map() {
     if (!map || !showOfflineMapsPanel) return;
     const SRC = "offline-regions";
     const LAYERS = ["offline-regions-fill", "offline-regions-glow", "offline-regions-line"];
-    const regions = offlineRegions.filter((r) => !hiddenRegionIds.has(r.id));
+    const regions = featListFilter.regions
+      ? offlineRegions.filter(
+        // A stopped download left its rectangle behind as a row, not as a
+        // thing on the map: there are no tiles under it. Hidden regions are
+        // off the map as they always were.
+        (r) => !hiddenRegionIds.has(r.id) && r.incomplete !== "stopped",
+      )
+      : [];
     if (downloadingRegion) regions.push({ ...downloadingRegion, id: "__downloading__" });
     const data = {
       type: "FeatureCollection",
@@ -11868,7 +12221,7 @@ export default function Map() {
       map.off("style.load", draw);
       map.off("idle", draw);
     };
-  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId]);
+  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId, featListFilter.regions]);
 
   // Inside a rectangle the pointer turns to the alias cursor: a click there
   // selects that region rather than closing the panel.
@@ -11919,7 +12272,16 @@ export default function Map() {
     if (map.getSource("offline-regions")) map.removeSource("offline-regions");
   }, [showOfflineMapsPanel]);
 
-  const handleUpdateOfflineRegion = async (region) => {
+  // isUpdate false is a RETRY of a region that never finished downloading:
+  // there is no complete record to update, so the backends must treat it as a
+  // fresh download - which is also what clears its failed/stopped mark.
+  const handleUpdateOfflineRegion = (region, { isUpdate = true } = {}) =>
+    enqueueDownload({
+      name: region?.name || "Offline map",
+      run: () => runRegionUpdate(region, isUpdate),
+    });
+
+  const runRegionUpdate = async (region, isUpdate) => {
     const b = {
       north: region.north,
       south: region.south,
@@ -11962,10 +12324,23 @@ export default function Map() {
       styleConfigs,
       tileCount: urls.length,
       sizeBytes: estimatedSize,
+      // A retry must not carry the old failed/stopped mark back to the
+      // backend; whether this attempt finishes is for the backend to say.
+      incomplete: null,
     };
     setDownloadingRegion(updated);
     setShowOfflineMapsPanel(true);
-    await startRegionDownload(updated, urls, { isUpdate: true });
+    // Wait for the tiles to actually land, not just for the download to be
+    // handed over - that is what lets Update all take the regions in turn.
+    const started = await new Promise((resolve) => {
+      regionDownloadResolveRef.current = resolve;
+      startRegionDownload(updated, urls, { isUpdate }).then((ok) => {
+        if (!ok) {
+          regionDownloadResolveRef.current = null;
+          resolve(false);
+        }
+      });
+    });
     if (isNativeAndroid()) {
       try {
         await OfflineRouting.downloadRoutingData({
@@ -11973,6 +12348,66 @@ export default function Map() {
           regionName: region.name,
         });
       } catch {}
+    }
+    return started;
+  };
+
+  // Every region, one after another. Sequential on purpose: the progress ring,
+  // the downloadingRegion rectangle and the backends themselves all speak about
+  // one download at a time, and a phone updating six regions at once would be
+  // the worst way to find that out. A region with no styles to update toasts
+  // and is skipped, as it does on its own; a cancelled download ends the run.
+  const handleUpdateAllRegions = async () => {
+    if (updatingAllRegions) return;
+    const total = offlineRegions.length;
+    if (!total && !offlineBaseMap) return;
+    setUpdatingAllRegions(true);
+    const runStart = Date.now();
+    // The base map is what every region sits on, so it goes first - and once it
+    // is current, each region's own ensureBaseMap() call skips instead of
+    // re-downloading. Through the queue like everything else, since this is a
+    // caller rather than a job.
+    const baseOk = await enqueueDownload({
+      name: "Base map",
+      run: () => ensureBaseMap({ force: true }),
+    });
+    if (!baseOk) {
+      setUpdatingAllRegions(false);
+      showToast("Base map update failed.", 3000);
+      return;
+    }
+    // One region per turn, taken from the CURRENT list rather than a snapshot,
+    // and enqueued one at a time: that is what lets a region added meanwhile
+    // download as soon as the region in flight is finished, before the rest of
+    // this run. It also means Stop ends the run without discarding work the
+    // user queued themselves - the run's remaining regions were never queued.
+    const handled = new Set();
+    let done = 0;
+    let stopped = false;
+    for (;;) {
+      const next = (offlineRegionsRef.current || []).find((r) => {
+        if (handled.has(r.id)) return false;
+        // Anything downloaded or updated since this run began is already
+        // current - a region the user added mid-run has just arrived complete.
+        const stamp = r.updatedAt || r.createdAt || 0;
+        return stamp < runStart;
+      });
+      if (!next) break;
+      handled.add(next.id);
+      // A region that never finished downloading has nothing to update; it is
+      // retried as a fresh download instead.
+      const ok = await handleUpdateOfflineRegion(next, { isUpdate: !next.incomplete });
+      if (!ok) { stopped = true; break; }
+      done += 1;
+    }
+    setUpdatingAllRegions(false);
+    if (stopped) {
+      showToast(`Update stopped after ${done} of ${total}.`, 3000);
+    } else {
+      showToast(
+        `Base map and ${done} offline map${done === 1 ? "" : "s"} updated.`,
+        3000,
+      );
     }
   };
 
@@ -11997,6 +12432,20 @@ export default function Map() {
     });
   };
 
+  // A run of deletions of one kind. Counting resets whenever the kind changes,
+  // and the offer fires once - the counter is cleared as it is raised, so
+  // saying no does not re-ask on the next deletion.
+  const noteOfflineDelete = (kind, leftAfter) => {
+    const run = offlineDeleteRunRef.current;
+    run.count = run.kind === kind ? run.count + 1 : 1;
+    run.kind = kind;
+    if (run.count < 3 || leftAfter <= 0) return;
+    offlineDeleteRunRef.current = { kind: null, count: 0 };
+    if (kind === "region") setOfflineDeleteAllAlert(true);
+    else setRoutingDeleteAllAlert(true);
+  };
+  noteOfflineDeleteRef.current = noteOfflineDelete;
+
   const confirmDeleteOfflineRegion = async (region) => {
     if (!region) {
       setOfflineDeleteAlert(null);
@@ -12006,11 +12455,15 @@ export default function Map() {
     if (shownRegionId === region.id) setShownRegionId(null);
     setOfflineDeleteAlert(null);
     setTimeout(() => refreshOfflineRegions(), 300);
+    // offlineRegions still holds the one just deleted; the refresh is 300ms
+    // away, so the count has to allow for it here.
+    noteOfflineDelete("region", offlineRegions.filter((r) => r.id !== region.id).length);
   };
 
   // Every region goes; the base map stays, as each new region needs it anyway.
   const confirmDeleteAllOfflineRegions = async () => {
     setOfflineDeleteAllAlert(false);
+    offlineDeleteRunRef.current = { kind: null, count: 0 };
     for (const r of offlineRegions) await deleteOfflineRegionData(r);
     setShownRegionId((cur) => (cur === "__base__" || cur === "__downloading__" ? cur : null));
     setTimeout(() => refreshOfflineRegions(), 300);
@@ -12027,8 +12480,18 @@ export default function Map() {
     }
   };
 
+  // A run belongs to one visit to the panel: leaving it and coming back later
+  // is not a run of three.
+  useEffect(() => {
+    if (!showOfflineMapsPanel) offlineDeleteRunRef.current = { kind: null, count: 0 };
+  }, [showOfflineMapsPanel]);
+
   const handleCancelDownload = async () => {
-    const regionId = currentDownloadRegionId;
+    // A base map download is cancelled by its own id: it never passes through
+    // currentDownloadRegionId, which is about regions.
+    const regionId = downloadingRegionRef.current?.type === "base" || downloadingRegion?.type === "base"
+      ? baseDownloadIdRef.current
+      : currentDownloadRegionId;
     if (isNativeAndroid()) {
       try { await TileDownload.cancel({ regionId }); } catch {}
       if (regionId != null) {
@@ -12204,7 +12667,10 @@ export default function Map() {
         onDidDismiss={() => setDeleteSightsAlert(null)}
         header="Delete all sights"
         message={(() => {
-          const n = deleteSightsAlert?.sights?.length ?? 0;
+          // Every sight the path still has, which is what the action takes -
+          // the group row's count can be smaller when the filter is hiding
+          // some, so this is the number that has to be said out loud.
+          const n = livingSights(deleteSightsAlert).length;
           return `Are you sure you want to delete all ${n} sight${n === 1 ? "" : "s"} of this path?`;
         })()}
         buttons={[
@@ -12382,6 +12848,9 @@ export default function Map() {
         isOpen={filterAlert}
         isDark={idMapStyle === "rontomap_streets_dark"}
         value={featListFilter}
+        // The offline panel's own flag says which dialog is being asked for;
+        // the two panels cannot both be up, so no extra state is needed.
+        showOfflineRows={showOfflineMapsPanel}
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
       />
@@ -12710,14 +13179,6 @@ export default function Map() {
                 <IonIcon icon={textOutline} />
                 {sortField === "name" && <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
-              {/* The four show/hide toggles that used to sit here are one Filter
-                  now, which freed these slots for add, share and offline. */}
-              <ActionIconButton
-                label={featListFiltered ? "Filter (on)" : "Filter"}
-                onClick={() => setFilterAlert(true)}
-              >
-                <IonIcon icon={filterOutline} className={featListFiltered ? "filter-icon-active" : undefined} />
-              </ActionIconButton>
               <ActionIconButton
                 label="Share features"
                 onClick={() => setChooser({
@@ -12733,6 +13194,15 @@ export default function Map() {
               </ActionIconButton>
               <ActionIconButton label="Offline map" onClick={handleOpenOfflineMaps}>
                 <IonIcon icon={globeOutline} />
+              </ActionIconButton>
+              {/* The four show/hide toggles that used to sit here are one
+                  Filter now, and it sits last before the way out - the same
+                  slot it holds in the other two panels. */}
+              <ActionIconButton
+                label={featuresFiltered ? "Filter (on)" : "Filter"}
+                onClick={() => setFilterAlert(true)}
+              >
+                <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
               </ActionIconButton>
               {/* Inside a folder this slot is the way out of it: one level up,
                   the same back arrow the detail panel returns with. The list is
@@ -12773,6 +13243,11 @@ export default function Map() {
                     : row.type === "path" ? pathIconFor(row.snap)
                     : isSight ? pinOutline : locationOutline;
                   const selected = row.ref === selectedFeatureListRef;
+                  // On a mouse the pointer is enough to show what can be done
+                  // with a row; selecting it is for keeping them there. The
+                  // blue tint and the blue glow stay with `selected` alone, so
+                  // hovering never says "selected".
+                  const showActions = selected || row.ref === hoveredListRef;
                   // A sight is out of sight with its path, as the path is with
                   // its folders.
                   const rowHidden = !!row.ref._hidden || ancestorsHidden
@@ -12810,10 +13285,10 @@ export default function Map() {
                       </div>
                       {/* The icon marks only what was hidden itself; a row hidden
                           through its folder is just dimmed. */}
-                      {!!row.ref._hidden && !selected && (
+                      {!!row.ref._hidden && !showActions && (
                         <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
                       )}
-                      {selected && (
+                      {showActions && (
                         <>
                           {row.type === "path" && (
                             <ActionIconButton
@@ -12937,19 +13412,34 @@ export default function Map() {
           return haversinePoint(mapCenter.lat, mapCenter.lng, lat, lng);
         };
         const dir = offSortDir === "asc" ? 1 : -1;
+        // A base map download belongs in the base map's OWN row, progress and
+        // all: it used to get the generic downloading row as well, so the panel
+        // showed "Base map" twice - once stored, once downloading. A region
+        // never had that trouble, its stored row being dropped by id while the
+        // downloading row stands in for it.
+        const baseDownloading = downloadingRegion?.type === "base";
+        // While the first ever base map is downloading there is nothing stored
+        // yet, so the row has to be allowed into the sort on the strength of
+        // the download alone - otherwise it would appear from nowhere when the
+        // download finished.
         const baseSortItem =
-          offlineBaseMap
+          (offlineBaseMap || baseDownloading) && featListFilter.baseMap
             ? {
                 __isBase: true,
                 name: "Base map",
-                updatedAt: offlineBaseMap.updatedAt,
-                createdAt: offlineBaseMap.createdAt,
+                updatedAt: offlineBaseMap?.updatedAt,
+                createdAt: offlineBaseMap?.createdAt,
               }
             : null;
-        // A hidden region is off the list as well as off the map; Show all
-        // brings it back.
+        // A hidden region stays LISTED and dimmed, exactly as a hidden feature
+        // does in the features list - the row is where the eye to unhide it
+        // lives, so taking the row away was taking the way back with it. It is
+        // off the map, and off the list only when the filter says hidden ones
+        // are not wanted.
         const regionItems = offlineRegions.filter(
-          (r) => r.id !== downloadingRegion?.id && !hiddenRegionIds.has(r.id),
+          (r) => r.id !== downloadingRegion?.id
+            && featListFilter.regions
+            && (featListFilter.hiddenRegions || !hiddenRegionIds.has(r.id)),
         );
         let sortedRegions;
         if (offSortField === "dist") {
@@ -12988,38 +13478,79 @@ export default function Map() {
         const regionRowProps = (r) => ({
           onPointerEnter: (e) => { if (e.pointerType === "mouse") setHoveredRegionId(r.id); },
           onPointerLeave: (e) => { if (e.pointerType === "mouse") setHoveredRegionId((cur) => (cur === r.id ? null : cur)); },
+          onPointerDown: noteRowPointer,
           onContextMenu: (e) => e.preventDefault(),
           onClick: () => selectOfflineRegion(r),
         });
-        const baseMapBlock = offlineBaseMap && (
+        // Selected OR under the pointer: shownRegionId still means "this is the
+        // rectangle on the map", and hovering only brings the row's own actions
+        // out, as it does in the other two panels.
+        const regionActionsShown = (id) => shownRegionId === id || hoveredRegionId === id;
+        const baseMapBlock = (offlineBaseMap || baseDownloading) && (
           <div
             key="base"
-            className={`panel-list-item panel-list-item-base${shownRegionId === "__base__" ? " panel-list-item-selected" : ""}`}
+            className={`panel-list-item panel-list-item-base${baseDownloading ? " panel-list-item-downloading" : ""}${shownRegionId === "__base__" ? " panel-list-item-selected" : ""}`}
             {...regionRowProps({ id: "__base__" })}
           >
             <IonIcon icon={earthOutline} className="panel-list-icon" />
             <div className="panel-list-text">
               <span className="panel-list-name">Base map</span>
               <span className="panel-list-info">
-                {`${(offlineBaseMap.tileCount ?? 0).toLocaleString()} tiles \u00b7 ${formatBytes(offlineBaseMap.sizeBytes)}`}
-                {formatRegionDate(offlineBaseMap) && <> {"\u00b7 "}{formatRegionDate(offlineBaseMap)}</>}
+                {baseDownloading ? (
+                  `Downloading\u2026 ${Math.round(downloadProgress?.percent ?? 0)}%`
+                ) : (
+                  <>
+                    {`${(offlineBaseMap.tileCount ?? 0).toLocaleString()} tiles \u00b7 ${formatBytes(offlineBaseMap.sizeBytes)}`}
+                    {formatRegionDate(offlineBaseMap) && <> {"\u00b7 "}{formatRegionDate(offlineBaseMap)}</>}
+                  </>
+                )}
               </span>
             </div>
-            {shownRegionId === "__base__" && (
-              <>
+            {/* While it downloads the row carries the ring and its Stop, as the
+                region rows do - there is nothing to update or delete until the
+                download has had its say. */}
+            {baseDownloading ? (
+              <div className="progress-circle">
+                <svg viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="14" className="progress-circle-track" />
+                  <circle
+                    cx="18"
+                    cy="18"
+                    r="14"
+                    className="progress-circle-fill"
+                    strokeDasharray="87.96"
+                    strokeDashoffset={87.96 * (1 - (downloadProgress?.percent ?? 0) / 100)}
+                  />
+                </svg>
                 <ActionIconButton
-                  label="Update"
-                  onClick={(e) => { e.stopPropagation(); ensureBaseMap({ force: true }); }}
+                  className="progress-circle-cancel"
+                  ariaLabel="Cancel download"
+                  label="Stop downloading"
+                  onClick={(e) => { e.stopPropagation(); handleCancelDownload(); }}
                 >
-                  <IonIcon icon={refreshOutline} />
+                  <IonIcon icon={closeOutline} />
                 </ActionIconButton>
-                <ActionIconButton
-                  label="Delete"
-                  onClick={(e) => { e.stopPropagation(); setOfflineBaseDeleteAlert(true); }}
-                >
-                  <IonIcon icon={trashOutline} />
-                </ActionIconButton>
-              </>
+              </div>
+            ) : (
+              regionActionsShown("__base__") && (
+                <>
+                  <ActionIconButton
+                    label="Update"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      enqueueDownload({ name: "Base map", run: () => ensureBaseMap({ force: true }) });
+                    }}
+                  >
+                    <IonIcon icon={refreshOutline} />
+                  </ActionIconButton>
+                  <ActionIconButton
+                    label="Delete"
+                    onClick={(e) => { e.stopPropagation(); setOfflineBaseDeleteAlert(true); }}
+                  >
+                    <IonIcon icon={trashOutline} />
+                  </ActionIconButton>
+                </>
+              )
             )}
           </div>
         );
@@ -13053,21 +13584,30 @@ export default function Map() {
                 <IonIcon icon={timeOutline} />
                 {offSortField === "date" && <IonIcon icon={offSortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
-              {/* The regions icon, faded while every region is hidden — the
-                  way the panel's filter buttons say "off". */}
+              {/* Hide all regions and Delete all regions used to stand here.
+                  Hiding is the filter's business now - it can say more than a
+                  single toggle could - and deleting the lot is offered when the
+                  user has just deleted three in a row, which is when they mean
+                  it. */}
               <ActionIconButton
-                label={anyRegionShown ? "Hide all regions" : "Show all regions"}
-                onClick={toggleAllRegionsHidden}
-                className={`action-icon-btn${anyRegionShown ? "" : " panel-filter-off"}`}
+                label={updatingAllRegions ? "Updating all…" : "Update all"}
+                onClick={() => {
+                  // Guarded here as well as in the handler: the button is faded
+                  // rather than disabled, because a disabled button stops
+                  // firing the pointer events its tooltip is built on - and
+                  // that tooltip is what says why nothing happened.
+                  if (updatingAllRegions) return;
+                  if (offlineRegions.length || offlineBaseMap) handleUpdateAllRegions();
+                }}
+                className={`action-icon-btn${(offlineRegions.length || offlineBaseMap) && !updatingAllRegions ? "" : " panel-filter-off"}`}
               >
-                <IonIcon icon={mapOutline} />
+                <IonIcon icon={refreshOutline} />
               </ActionIconButton>
               <ActionIconButton
-                label="Delete all regions"
-                onClick={() => { if (offlineRegions.length) setOfflineDeleteAllAlert(true); }}
-                className={`action-icon-btn${offlineRegions.length ? "" : " panel-filter-off"}`}
+                label={featListFiltered ? "Filter (on)" : "Filter"}
+                onClick={() => setFilterAlert(true)}
               >
-                <IonIcon icon={trashOutline} />
+                <IonIcon icon={filterOutline} className={featListFiltered ? "filter-icon-active" : undefined} />
               </ActionIconButton>
               {/* This panel took the features list's place to open, so leaving
                   it means going back there rather than onto a bare map - the
@@ -13081,8 +13621,9 @@ export default function Map() {
               </ActionIconButton>
             </div>
             <div className="panel-list-items">
-              {/* Sort state interleaves the base map with regions; routing section stays pinned last. */}
-              {downloadingRegion && (
+              {/* Sort state interleaves the base map with regions; routing section stays pinned last.
+                  A base map download shows in the base map's own row below, not here. */}
+              {downloadingRegion && !baseDownloading && (
                 <div
                   className={`panel-list-item panel-list-item-downloading${shownRegionId === "__downloading__" ? " panel-list-item-selected" : ""}`}
                   {...regionRowProps({ ...downloadingRegion, id: "__downloading__" })}
@@ -13117,8 +13658,34 @@ export default function Map() {
                   </div>
                 </div>
               )}
-              {sortedRegions.length === 0 && !downloadingRegion ? (
-                <div className="panel-list-empty">No offline maps yet.</div>
+              {/* What is waiting for the download in flight to finish. Without
+                  these rows, pressing Download during a run looks like nothing
+                  happened. No ring: nothing has started. Stop here just drops
+                  it from the queue - no backend has been told anything yet. */}
+              {queuedDownloads.map((job) => (
+                <div key={job.id} className="panel-list-item panel-list-item-downloading">
+                  <IonIcon icon={mapOutline} className="panel-list-icon" />
+                  <div className="panel-list-text">
+                    <span className="panel-list-name">{job.name}</span>
+                    <span className="panel-list-info">Queued</span>
+                  </div>
+                  <ActionIconButton
+                    label="Remove from queue"
+                    onClick={(e) => { e.stopPropagation(); dropQueuedDownload(job.id); }}
+                  >
+                    <IonIcon icon={closeOutline} />
+                  </ActionIconButton>
+                </div>
+              ))}
+              {sortedRegions.length === 0 && !downloadingRegion && queuedDownloads.length === 0 ? (
+                // An empty list has to say WHICH kind of empty it is, as the
+                // features list does: the filter can now empty this panel, and
+                // "no offline maps yet" would read as the regions having gone.
+                <div className="panel-list-empty">
+                  {offlineRegions.length > 0 || offlineBaseMap
+                    ? "Offline maps are hidden by filters."
+                    : "No offline maps yet."}
+                </div>
               ) : (
                 sortedRegions.map((r) =>
                   r.__isBase ? (
@@ -13126,47 +13693,78 @@ export default function Map() {
                   ) : (
                     <div
                       key={r.id}
-                      className={`panel-list-item${shownRegionId === r.id ? " panel-list-item-selected" : ""}${hiddenRegionIds.has(r.id) ? " panel-list-item-hidden" : ""}`}
+                      // A STOPPED region holds nothing at all - its tiles were
+                      // purged - so it is dimmed, the way an empty placeholder
+                      // should look. A FAILED one keeps the tiles it managed, so
+                      // it reads at full strength: there and broken.
+                      className={`panel-list-item${shownRegionId === r.id ? " panel-list-item-selected" : ""}${hiddenRegionIds.has(r.id) || r.incomplete === "stopped" ? " panel-list-item-hidden" : ""}`}
                       {...regionRowProps(r)}
                     >
                       <IonIcon icon={mapOutline} className="panel-list-icon" />
                       <div className="panel-list-text">
                         <span className="panel-list-name">{r.name || "Offline map"}</span>
                         <span className="panel-list-info">
-                          {`${(r.tileCount ?? 0).toLocaleString()} tiles \u00b7 ${formatBytes(r.sizeBytes)}`}
-                          {formatRegionDate(r) && <> {"\u00b7 "}{formatRegionDate(r)}</>}
+                          {r.incomplete ? (
+                            r.incomplete === "stopped" ? "Download stopped" : "Download failed"
+                          ) : (
+                            <>
+                              {`${(r.tileCount ?? 0).toLocaleString()} tiles \u00b7 ${formatBytes(r.sizeBytes)}`}
+                              {formatRegionDate(r) && <> {"\u00b7 "}{formatRegionDate(r)}</>}
+                            </>
+                          )}
                         </span>
                       </div>
-                      {hiddenRegionIds.has(r.id) && shownRegionId !== r.id && (
+                      {/* No eye-off on an unfinished region: it is not hidden,
+                          it is empty, and there is nothing to unhide. */}
+                      {hiddenRegionIds.has(r.id) && !r.incomplete && !regionActionsShown(r.id) && (
                         <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
                       )}
-                      {shownRegionId === r.id && (
-                        <>
-                          <ActionIconButton
-                            label="Rename"
-                            onClick={(e) => { e.stopPropagation(); setRenameRegionTarget(r); }}
-                          >
-                            <IonIcon icon={pencilOutline} />
-                          </ActionIconButton>
-                          <ActionIconButton
-                            label="Update"
-                            onClick={(e) => { e.stopPropagation(); handleUpdateOfflineRegion(r); }}
-                          >
-                            <IonIcon icon={refreshOutline} />
-                          </ActionIconButton>
-                          <ActionIconButton
-                            label="Delete"
-                            onClick={(e) => { e.stopPropagation(); handleDeleteOfflineRegion(r); }}
-                          >
-                            <IonIcon icon={trashOutline} />
-                          </ActionIconButton>
-                          <ActionIconButton
-                            label={hiddenRegionIds.has(r.id) ? "Show region" : "Hide region"}
-                            onClick={(e) => { e.stopPropagation(); toggleRegionHidden(r.id); }}
-                          >
-                            <IonIcon icon={hiddenRegionIds.has(r.id) ? eyeOffOutline : eyeOutline} />
-                          </ActionIconButton>
-                        </>
+                      {regionActionsShown(r.id) && (
+                        r.incomplete ? (
+                          // Nothing to rename into use, nothing to update, and
+                          // nothing drawn to hide: throw it away, or try again.
+                          <>
+                            <ActionIconButton
+                              label="Delete"
+                              onClick={(e) => { e.stopPropagation(); handleDeleteOfflineRegion(r); }}
+                            >
+                              <IonIcon icon={trashOutline} />
+                            </ActionIconButton>
+                            <ActionIconButton
+                              label="Download"
+                              onClick={(e) => { e.stopPropagation(); handleUpdateOfflineRegion(r, { isUpdate: false }); }}
+                            >
+                              <IonIcon icon={downloadOutline} />
+                            </ActionIconButton>
+                          </>
+                        ) : (
+                          <>
+                            <ActionIconButton
+                              label="Rename"
+                              onClick={(e) => { e.stopPropagation(); setRenameRegionTarget(r); }}
+                            >
+                              <IonIcon icon={pencilOutline} />
+                            </ActionIconButton>
+                            <ActionIconButton
+                              label="Update"
+                              onClick={(e) => { e.stopPropagation(); handleUpdateOfflineRegion(r); }}
+                            >
+                              <IonIcon icon={refreshOutline} />
+                            </ActionIconButton>
+                            <ActionIconButton
+                              label="Delete"
+                              onClick={(e) => { e.stopPropagation(); handleDeleteOfflineRegion(r); }}
+                            >
+                              <IonIcon icon={trashOutline} />
+                            </ActionIconButton>
+                            <ActionIconButton
+                              label={hiddenRegionIds.has(r.id) ? "Show region" : "Hide region"}
+                              onClick={(e) => { e.stopPropagation(); toggleRegionHidden(r.id); }}
+                            >
+                              <IonIcon icon={hiddenRegionIds.has(r.id) ? eyeOffOutline : eyeOutline} />
+                            </ActionIconButton>
+                          </>
+                        )
                       )}
                     </div>
                   ),
@@ -13409,6 +14007,17 @@ export default function Map() {
         ]}
       />
       <IonAlert
+        isOpen={routingDeleteAllAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => setRoutingDeleteAllAlert(false)}
+        header="Delete all routing data?"
+        message={`This removes the offline routing data of all ${routingRegions.length} installed region${routingRegions.length === 1 ? "" : "s"}. The offline maps themselves are kept.`}
+        buttons={[
+          { text: "Delete", role: "destructive", handler: confirmDeleteAllRoutingRegions },
+          { text: "Close", role: "cancel" },
+        ]}
+      />
+      <IonAlert
         isOpen={offlineBaseDeleteAlert}
         cssClass={alertClass()}
         onDidDismiss={() => setOfflineBaseDeleteAlert(false)}
@@ -13494,16 +14103,6 @@ export default function Map() {
                     >
                       <IonIcon icon={navigateOutline} />
                     </ActionIconButton>
-                    {/* The ribbon means "record this". On a path that is still
-                        tracing it; on a marker or a sight it notes that you were
-                        here, which only works from where the feature actually
-                        is - see recordVisit. */}
-                    <ActionIconButton
-                      label={isPath ? "Trace path" : `Record visit to ${featureNoun}`}
-                      onClick={isPath ? () => handleFeatureTrace() : () => recordVisit(selectedTarget)}
-                    >
-                      <IonIcon icon={ribbonOutline} />
-                    </ActionIconButton>
                     {/* One Share action in place of the three it used to take:
                         the chooser offers link, embed code and file, so nothing
                         that used to be here has gone. */}
@@ -13520,8 +14119,26 @@ export default function Map() {
                     >
                       <IonIcon icon={shareSocialOutline} />
                     </ActionIconButton>
-                    <ActionIconButton label="Offline map" onClick={handleOpenOfflineMaps}>
-                      <IonIcon icon={globeOutline} />
+                    {/* The ribbon means "record this". On a path that is still
+                        tracing it; on a marker or a sight it notes that you were
+                        here, which only works from where the feature actually
+                        is - see recordVisit. */}
+                    <ActionIconButton
+                      label={isPath ? "Trace path" : `Record visit to ${featureNoun}`}
+                      onClick={isPath ? () => handleFeatureTrace() : () => recordVisit(selectedTarget)}
+                    >
+                      <IonIcon icon={ribbonOutline} />
+                    </ActionIconButton>
+                    {/* The filter governs this panel too: a path's sight rows
+                        follow it, so what is listed here is what is on the map.
+                        It stands where the globe did - the offline panel is a
+                        click away through the features list, which is where
+                        going offline belongs. */}
+                    <ActionIconButton
+                      label={featuresFiltered ? "Filter (on)" : "Filter"}
+                      onClick={() => setFilterAlert(true)}
+                    >
+                      <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
                     </ActionIconButton>
                     {/* Last, in the slot the Close used to hold. Returning is
                         what this panel offers instead of closing: a sight goes
@@ -13618,10 +14235,11 @@ export default function Map() {
                   onPointerDown={noteRowPointer}
                   // The row is the feature already open, so a click opens
                   // nothing: it works this row's own actions instead, the same
-                  // from a mouse as from a tap. Hovering no longer reveals
-                  // them, so they stay until this row or something else takes
-                  // them away.
+                  // from a mouse as from a tap. A mouse resting on the row
+                  // shows them anyway - the click is then about whether they
+                  // STAY once the pointer leaves.
                   onClick={() => setDetailsActionsOpen((open) => !open)}
+                  {...detailRowHover("header")}
                   onContextMenu={(e) => e.preventDefault()}
                 >
                   <IonIcon icon={headerIcon} className={`panel-list-icon panel-list-icon-${headerTypeClass}`} />
@@ -13629,10 +14247,10 @@ export default function Map() {
                     <span className="panel-list-name">{headerName}</span>
                     <span className="panel-list-info">{headerInfo}</span>
                   </div>
-                  {!!selectedTarget?._hidden && !detailsActionsOpen && (
+                  {!!selectedTarget?._hidden && !(detailsActionsOpen || hoveredDetailRow === "header") && (
                     <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
                   )}
-                  {detailsActionsOpen && (
+                  {(detailsActionsOpen || hoveredDetailRow === "header") && (
                     <div className="panel-name-actions">
                       {isPath && (
                         <ActionIconButton label="Edit path" onClick={(e) => { e.stopPropagation(); handleEditPath(selectedFeature.path); }}>
@@ -13687,15 +14305,16 @@ export default function Map() {
               {/* A path's sights and its tracing records each fold behind one row:
                   the panel opens showing what the path is, with its contents a
                   click away. The tracing group sits above the description. */}
-              {selectedFeature.type === "path" && livingSights(selectedFeature.path).length > 0 && (() => {
+              {selectedFeature.type === "path" && visibleSights(selectedFeature.path).length > 0 && (() => {
                 const path = selectedFeature.path;
-                const n = livingSights(path).length;
+                const n = visibleSights(path).length;
                 const hiddenAll = allSightsHidden(path);
                 return (
                   <div
                     className="panel-list-item panel-detail-group"
                     onPointerDown={noteRowPointer}
                     onClick={() => setSightsOpen((open) => !open)}
+                    {...detailRowHover("sights")}
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
@@ -13706,7 +14325,7 @@ export default function Map() {
                       <span className="panel-list-name">Sights</span>
                       <span className="panel-list-info">{`${n} sight${n === 1 ? "" : "s"}`}</span>
                     </div>
-                    {sightsOpen && (
+                    {(sightsOpen || hoveredDetailRow === "sights") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
                           label="Delete all sights"
@@ -13726,7 +14345,7 @@ export default function Map() {
                 );
               })()}
               {selectedFeature.type === "path" && sightsOpen &&
-                livingSights(selectedFeature.path).map((sight, i) => {
+                visibleSights(selectedFeature.path).map((sight, i) => {
                   const ll = sight.getLngLat();
                   // A sight is out of sight with its path, so it is dimmed
                   // whatever its own flag says; only its own flag earns the icon. The Hide/
@@ -13734,6 +14353,9 @@ export default function Map() {
                   // works its own and not its folder's.
                   const sightHidden = !!sight._hidden || !!selectedFeature.path._hidden;
                   const open = sightActionsOpen === sight;
+                  // As in the features list: the pointer shows what can be
+                  // done, selecting keeps it there.
+                  const showActions = open || hoveredSight === sight;
                   return (
                     <div
                       key={`sight-${i}`}
@@ -13757,10 +14379,10 @@ export default function Map() {
                           {`${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)}`}
                         </span>
                       </div>
-                      {!!sight._hidden && !open && (
+                      {!!sight._hidden && !showActions && (
                         <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
                       )}
-                      {open && (
+                      {showActions && (
                         <div className="panel-name-actions">
                           <ActionIconButton
                             label="Detach sight"
@@ -13814,6 +14436,7 @@ export default function Map() {
                     className="panel-list-item panel-detail-group"
                     onPointerDown={noteRowPointer}
                     onClick={() => setTracesOpen((open) => !open)}
+                    {...detailRowHover("traces")}
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
@@ -13824,7 +14447,7 @@ export default function Map() {
                       <span className="panel-list-name">Tracing data</span>
                       <span className="panel-list-info">{`${n} record${n === 1 ? "" : "s"}`}</span>
                     </div>
-                    {tracesOpen && (
+                    {(tracesOpen || hoveredDetailRow === "traces") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
                           label="Delete all tracing data"
@@ -13864,6 +14487,7 @@ export default function Map() {
                       style={{ paddingLeft: 28 }}
                       onPointerDown={noteRowPointer}
                       onClick={() => setTraceActionsOpenId((cur) => (cur === rec.id ? null : rec.id))}
+                      {...detailRowHover(rec.id)}
                       onContextMenu={(e) => e.preventDefault()}
                     >
                       <IonIcon icon={ribbonOutline} className="panel-list-icon" />
@@ -13871,7 +14495,7 @@ export default function Map() {
                         <span className="panel-list-name">{name}</span>
                         <span className="panel-list-info">{info}</span>
                       </div>
-                      {traceActionsOpenId === rec.id && (
+                      {(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
                         <div className="panel-name-actions">
                           <ActionIconButton
                             label="Set name to tracing record"
@@ -13902,12 +14526,13 @@ export default function Map() {
                     className="panel-description"
                     onPointerDown={noteRowPointer}
                     onClick={() => setDescActionsOpen((open) => !open)}
+                    {...detailRowHover("desc")}
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <span className={`panel-description-text${desc ? "" : " empty"}`}>
                       {desc || "No description yet."}
                     </span>
-                    {descActionsOpen && (
+                    {(descActionsOpen || hoveredDetailRow === "desc") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
                           label="Set description"

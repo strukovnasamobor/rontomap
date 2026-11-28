@@ -233,18 +233,26 @@ public class TileDownloadService extends Service {
                     for (String k : keys) if (!oldSet.contains(k)) toDelete.add(k);
                     tiles.deleteKeys(toDelete);
                 } else {
+                    // The tiles go - the user said stop - but the RECORD stays,
+                    // marked, so the panel keeps a row for the rectangle and
+                    // the styles that were chosen. Mirrors the SW.
                     tiles.deleteKeys(regions.tileKeys(regionId));
-                    regions.delete(regionId);
+                    region.put("tileKeys", new JSONArray(keys));
+                    region.put("sizeBytes", 0);
+                    region.put("incomplete", "stopped");
+                    regions.upsert(region);
                 }
                 ProgressBus.emit(progressEvent("DOWNLOAD_CANCELLED", regionId, isBase));
                 removeNotification = true;
                 return;
             }
 
-            // Persist final record.
+            // Persist final record. The mark is removed rather than left to
+            // chance: a retry's region object comes from JS and may carry it.
             region.put("tileKeys", new JSONArray(keys));
             region.put("tileCount", total);
             region.put("sizeBytes", finalSize);
+            region.remove("incomplete");
             regions.upsert(region);
 
             ProgressBus.emit(progress(regionId, total, total, failed.get(), true, isBase, finalSize));
@@ -255,6 +263,23 @@ public class TileDownloadService extends Service {
                 removeNotification = true;
             } else {
                 Log.e(TAG, "tile download failed", t);
+                // The record was written when the download STARTED and nothing
+                // used to correct it, so a failed region was handed to JS
+                // looking complete - full tile count, no bytes. Mark the STORED
+                // record (the region object above is scoped to the try, and the
+                // store is the thing JS reads anyway). The tiles already
+                // fetched are kept: a retry skips what is there.
+                if (!isUpdate && !isBase) {
+                    try {
+                        JSONObject stored = regions.get(regionId);
+                        if (stored != null) {
+                            stored.put("incomplete", "failed");
+                            regions.upsert(stored);
+                        }
+                    } catch (Throwable markErr) {
+                        Log.w(TAG, "could not mark failed region", markErr);
+                    }
+                }
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getName();
                 JSONObject ev = progressEvent("DOWNLOAD_ERROR", regionId, isBase);
                 tryPut(ev, "message", msg);

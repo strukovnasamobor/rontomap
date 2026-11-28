@@ -563,7 +563,21 @@ async function handleDownloadRegion(region, tileUrls, source, opts = {}) {
         await Promise.all(toDelete.map((u) => cache.delete(normalizeCacheKey(u))));
         // Old DB row was never overwritten — nothing to restore.
       } else {
-        await handleDeleteRegion(regionId, tileUrls, source);
+        // The tiles go - the user said stop - but the RECORD stays, marked,
+        // so the panel can keep a row for the rectangle and the styles that
+        // were chosen. Deleting the record threw that work away and left the
+        // user to draw it again.
+        const cache = await caches.open(TILES_CACHE);
+        await Promise.all(tileUrls.map((u) => cache.delete(normalizeCacheKey(u))));
+        await dbPut({
+          ...region,
+          id: regionId,
+          tileUrls,
+          sizeBytes: 0,
+          incomplete: "stopped",
+          createdAt: region.createdAt || Date.now(),
+          updatedAt: Date.now(),
+        });
       }
       postToClient(source, { type: "DOWNLOAD_CANCELLED", regionId });
       return;
@@ -574,6 +588,9 @@ async function handleDownloadRegion(region, tileUrls, source, opts = {}) {
       id: regionId,
       tileUrls,
       sizeBytes: totalSize,
+      // Said out loud rather than left to the spread: a retry's region object
+      // comes from the client and may carry the old mark.
+      incomplete: null,
       createdAt: region.createdAt || Date.now(),
       updatedAt: Date.now(),
     });
@@ -590,6 +607,21 @@ async function handleDownloadRegion(region, tileUrls, source, opts = {}) {
       ...baseTag,
     });
   } catch (err) {
+    // The record was written when the download STARTED, and nothing here used
+    // to correct it - so a failed region came back from GET_REGIONS looking
+    // complete, with its full tile count and no bytes. Mark it instead. The
+    // tiles already fetched are kept: a retry skips keys the cache has, so it
+    // picks up where this stopped.
+    if (regionId != null && !isUpdate && !opts.isBase) {
+      try {
+        const partial = await dbGet(regionId);
+        if (partial) {
+          await dbPut({ ...partial, incomplete: "failed", updatedAt: Date.now() });
+        }
+      } catch (markErr) {
+        console.warn("[sw region] could not mark failed region", markErr);
+      }
+    }
     postToClient(source, {
       type: "DOWNLOAD_ERROR",
       regionId,

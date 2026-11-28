@@ -932,6 +932,17 @@ textarea.rename-modal-input {
   padding-left: 34px;
 }
 
+/* Splits the feature rows from the offline ones: one dialog, two subjects. */
+.filter-modal-sep {
+  height: 1px;
+  margin: 8px 8px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.filter-modal-dark .filter-modal-sep {
+  background: rgba(255, 255, 255, 0.14);
+}
+
 .filter-modal-box {
   flex: none;
   width: 18px;
@@ -1443,8 +1454,12 @@ textarea.rename-modal-input {
   -webkit-touch-callout: none;
 }
 
-.panel-list-item:hover {
-  background: rgba(0, 0, 0, 0.03);
+/* Hover-capable pointers only: on a touch screen the tint sticks to whatever
+   was tapped last, which reads as a selection that cannot be let go. */
+@media (hover: hover) {
+  .panel-list-item:hover {
+    background: rgba(0, 0, 0, 0.03);
+  }
 }
 
 /* A row picked out in a list — in the features list, and the sight rows
@@ -1682,8 +1697,12 @@ textarea.rename-modal-input {
   border-bottom-color: rgba(255, 255, 255, 0.06);
 }
 
-.panel-dark .panel-list-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+/* Its own block, so it still sits ABOVE the dark selected rule below and the
+   source-order tie-break that rule's comment relies on is unchanged. */
+@media (hover: hover) {
+  .panel-dark .panel-list-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+  }
 }
 
 /* The selected row in the dark panel. More alpha than the light theme, where
