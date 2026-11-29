@@ -1,64 +1,3 @@
-FEATURE COLLECTIONS
-    - icon: folder-open
-    - main actions in folders: sort-dist, sort-name, filter, link, embedded, export, back
-    - side actions on folders: rename, duplicate, show/hide, delete
-    - remember sort after reopening feature list
-    - remember the feature collection that is opened, when adding marker or creating path save at the opened feature collection
-    - row interaction: same as feature rows except that a folder row moves no camera - its contents
-      are not on the map while the list is outside it, so there is nothing to bring into view:
-      mouse over reveals the side actions, the first click enters the folder; on touch the first
-      tap reveals and the second enters. The icon is part of the row and opens nothing by itself
-    - duplicate on a folder copies the folder, its sub-folders and all of their contents; the copy is
-      a sibling of the original and the copies keep their own names inside the new folders
-    - back affordance: the sticky ← <name> row at the top of the list is clickable and leaves the
-      collection, and inside a folder the last toolbar button is a back arrow that goes up one
-      level too (see FEATURES LIST PANEL) - it closes the panel only at the root
-    - everything is saved as it is created - added, drawn, recorded, imported - there is no save action
-    - every date and time the app writes itself - import folder names, recorded path names, tracing
-      records - is yyyy-mm-dd and 24h regardless of the device locale: unambiguous everywhere, and
-      dated names sort chronologically under the list's A-Z sort
-    - nesting: unlimited depth. A folder becomes a child by being created inside an open folder
-      (the create row shows at every level); there is no move action yet, so that is the only way in.
-      The list always shows one level - no indentation, no expanding in place - and the breadcrumb
-      walks back out: $root / folder / folder, every earlier step clickable, the last one bold;
-      past five steps the middle folds into an inert "..."
-    - ordering: Collections pin to the top of each list at every level, name-ascending,
-      independent of the feature sort
-    - a folder row reads "2 folders · 5 features": sub-folders are the direct children, features are
-      the whole subtree, a zero side is dropped, and a folder with nothing at all reads "Empty"
-    - show/hide: cascade to the whole subtree at any depth, but not override - unhiding a folder
-      restores the per-item state the user left behind. Inside a hidden folder with the hidden
-      filter off the list shows nothing
-    - delete: Ask delete contents, or keep contents - keep lifts the direct children, features and
-      sub-folders alike, one level up to the deleted folder's parent; delete takes the whole
-      subtree. Skip the dialog only when the folder holds nothing at all. Either way the list
-      falls back to that parent if it was standing inside what went
-    - three features deleted in a row out of ONE folder reads as clearing it out, so the app
-      offers to finish the job: "Delete the remaining N in <folder>? The collection itself
-      stays." It deletes the folder's features AND its sub-folders, leaving the folder empty -
-      so the view being stood in survives, which is why this is not the delete-collection
-      dialog above. One undo toast covers the lot
-      - counted wherever a feature is deleted from, list or detail panel, so the run is the
-        user's run and not one panel's
-      - the run is per folder: a delete somewhere else restarts the count at one
-      - an UNDO resets the run to zero - putting one back says the opposite of wanting them all
-        gone - and so does the offer itself, however it is answered
-      - only a real folder can be cleared: at the root "everything in here" is every feature
-        there is, which is the side menu's Delete all features, a different question
-      - asked only while something is actually left to delete
-    * to collections, paths, sights and markers add move-icon to move them in another collection or at root
-    - after stopped recording path name it "Path created at yyyy-mm-dd" and save it in the root
-    - imported features go in one folder per import, named "Imported on yyyy-mm-dd" and always
-      placed in the root whatever folder the list is showing - an import arrives from outside the
-      app, so the one obvious place to find it wins; a second import the same day is
-      "Imported on yyyy-mm-dd (2)"; one share link is one import however many features it carries;
-      undoing an import removes its folder if nothing is left in it
-    - the import toast stays until the user dismisses it (its x, or swiping it away), unlike
-      every other undo toast, which expires after 5 s: it names what arrived and is meant to
-      stay readable. Its Undo lives exactly as long, so an Undo pressed much later still
-      removes the import - any renaming or sights added since included. Dismissing commits it
-
-============================================================================================================================================================
 CURRENT VERSION
 Ver. 2.0.0 (10)
 
@@ -67,7 +6,7 @@ Free (no ads) and simple 3D map for orientation (online and offline), for naviga
 features (markers/sights and paths/tracks) by link or embeded code, for finding and tracing paths.
 
 UPGRADES
-- login - sync offline regions, route data, feature collections, traced paths
+- login - sync features collection and features, trace records, offline regions and offline routing data
 - public collection - button to make feature public, allow rating, comments, traced data, show public features (depending of zoom, ratings and traced data)
 - location sharing
 
@@ -178,8 +117,8 @@ UI DESIGN & INTERACTIONS
 - right sidebar - side menu: STILL IN THE CODE BUT NO LONGER REACHABLE, since the hamburger that
   opened it was replaced by the zoom in/out icons. Everything it offered has another route -
   Features list: click empty map; Add marker / Create path / Record path / Import features: the
-  features list's Add chooser, or the map context menu; Copy link to features / Copy embed code
-  for features / Export features to file: the list's Share chooser; Offline maps: the list's Offline icon; About: the
+  features list's Add chooser, or the map context menu; Copy link / Copy embedded / Export
+  features: the list's Share chooser; Offline maps: the list's Offline icon; About: the
   attribution icon - EXCEPT "Delete all features", which now has no route at all
 - left mouse click / tap on map => features list panel opens (in embedded disabled) default sorted by the distance from map center when clicked
 - left mouse click / tap on feature => feature detail panel opens (in embedded disabled, posts marker-click/path-click to the embedding page instead)
@@ -208,6 +147,29 @@ UI DESIGN & INTERACTIONS
     - Create path here
     - Record path (no "here": a recording starts from the user's position, not the clicked
       point; hidden while a recording is running, as in the side menu)
+        - nothing is asked first - recording starts straight away and is always Free, so a recorded
+          track carries no Foot/Bike/Car label; the recorded trail is never snapped to roads
+        - there is no separate Start: tapping the menu item begins recording at once (the dock's pill
+          appears straight away). Backing out is the side menu's "Stop path recording", which asks to
+          confirm and then saves nothing, per the 5 m gate below
+        - paths recorded before this, and imported ones, still carry a mode and still show its label
+        - a recorded track takes a new point only once the user has moved 5 m (one shared gate for
+          both the native watcher and the web branch), which keeps GPS jitter out of the line and out
+          of the measured distance. A recording that never moved therefore stays a single point and
+          is discarded on stop - starting by accident and stopping saves nothing
+        - recording pill (elapsed & distance) actions, left to right
+            - Show/Hide recording path - ion-icon name="eye-outline"/ion-icon name="eye-off-outline"
+            - Pause recording - ion-icon name="pause-outline"
+            - when paused: Resume - ion-icon name="play-outline", Stop - ion-icon name="stop-outline"
+        - while recording is running the user can still navigate, trace a path and create a path,
+          the recording keeps logging the track and its dock stays on screen
+        - recording keeps running with the screen off and the app in the background through the
+          plugin's foreground service (foregroundServiceType="location"), which is always started
+          from the user's tap while the app is visible. The app deliberately does NOT declare
+          ACCESS_BACKGROUND_LOCATION: nothing ever requested it at runtime so it could never be
+          granted, and declaring it got the app rejected from Google Play for accessing background
+          location without a prominent disclosure. Do not add it back; see the comment in
+          android-capacitor/app/src/main/AndroidManifest.xml.
     - all four of those CREATING entries are hidden while features are being picked for a
       collection (the list's Add > Select features to add): nothing is created in the middle of
       filing what already exists. The three camera entries stay - looking around for what to pick
@@ -251,53 +213,13 @@ DIALOGS
   Same idea as the stacked dialogs, read across instead of down - the way out leads, the
   commitment is furthest from it. OK is the confirm label in all four text modals (the offline
   rename said "Save" until the rest were looked at side by side)
-
-SIDE MENU
-- options
-    - Add marker
-    - Create path
-    - Record path
-        - nothing is asked first - recording starts straight away and is always Free, so a recorded
-          track carries no Foot/Bike/Car label; the recorded trail is never snapped to roads
-        - there is no separate Start: tapping the menu item begins recording at once (the dock's pill
-          appears straight away). Backing out is the side menu's "Stop path recording", which asks to
-          confirm and then saves nothing, per the 5 m gate below
-        - paths recorded before this, and imported ones, still carry a mode and still show its label
-        - a recorded track takes a new point only once the user has moved 5 m (one shared gate for
-          both the native watcher and the web branch), which keeps GPS jitter out of the line and out
-          of the measured distance. A recording that never moved therefore stays a single point and
-          is discarded on stop - starting by accident and stopping saves nothing
-        - recording pill (elapsed & distance) actions, left to right
-            - Show/Hide recording path - ion-icon name="eye-outline"/ion-icon name="eye-off-outline"
-            - Pause recording - ion-icon name="pause-outline"
-            - when paused: Resume - ion-icon name="play-outline", Stop - ion-icon name="stop-outline"
-        - while recording is running the user can still navigate, trace a path and create a path,
-          the recording keeps logging the track and its dock stays on screen
-        - recording keeps running with the screen off and the app in the background through the
-          plugin's foreground service (foregroundServiceType="location"), which is always started
-          from the user's tap while the app is visible. The app deliberately does NOT declare
-          ACCESS_BACKGROUND_LOCATION: nothing ever requested it at runtime so it could never be
-          granted, and declaring it got the app rejected from Google Play for accessing background
-          location without a prominent disclosure. Do not add it back; see the comment in
-          android-capacitor/app/src/main/AndroidManifest.xml.
-    ==============================
-    - Features list
-    - Copy link to features
-    - Copy embed code for features
-    - Export features to file
-    - Import features
-    - Delete all features
-    ==============================
-    - Offline maps
-    ==============================
-    - About (also reached by clicking the attribution icon, bottom left - which is the ONLY way
-      to reach it in embedded mode, where there is no side menu)
-      - the heading carries the app icon, as a ::before on .alert-title: IonAlert's header is a
-        plain string and Ionic strips HTML from alert strings, so CSS is the way in
-      - embedded mode gets its own shorter text, because most of the full app's instructions are
-        untrue there: no context menu to add features with, no detail panels, no side menu. It
-        lists tilting, full screen and "Open the full app: Click the RontoMap logo, top left",
-        plus the location-tracking line only when &geolocation=true
+- Attribution & About (reached by clicking the attribution icon, bottom left)
+  - the heading carries the app icon, as a ::before on .alert-title: IonAlert's header is a
+    plain string and Ionic strips HTML from alert strings, so CSS is the way in
+  - embedded mode gets its own shorter text, because most of the full app's instructions are
+    untrue there: no context menu to add features with, no detail panels, no side menu. It
+    lists tilting, full screen and "Open the full app: Click the RontoMap logo, top left",
+    plus the location-tracking line only when &geolocation=true
 
 CREATING & EDITING PATH
 - path actions bar: Undo, Redo, Cancel, Done + snap toggle (Free/Foot/Bike/Car, Force)
@@ -362,6 +284,234 @@ NAVIGATION & TRACING PATH
     - a finished path recording leaves the same kind of record on the path it creates,
       for the walk that recorded it; paused time is not part of its duration either
 
+FEATURES LIST PANEL
+- opening on menu option "Features list"
+- on landscape - left sidebar
+- on portrait - peeking bottom sheet (peek lvl. 0. - height: 25dvh, mid lvl. 1. - height: 50dvh, expanded lvl. 2. - height: 75dvh)
+- action icons: Add, Sort by distance, Sort by name, Share, Offline map, Filter, Close/Up
+    - Filter sits last before the way out, the slot it holds in all three panels
+    - Add - ion-icon name="add-outline" - a chooser: New marker, New path, Record path,
+      Import features, Select features to add, New collection. All of these are in the side menu too, which keeps them;
+      the row is the quick route while you are looking at features
+      - there is no longer a "Create new feature collection" row at the foot of the list: the
+        chooser's New collection does the same thing, filing into whatever folder is on screen
+        (handleCreateCollection reads the open level itself, wherever it is called from)
+      - SELECT FEATURES TO ADD fills a folder with what already exists, rather than making
+        something new - it is the one entry in the chooser that moves things rather than creating
+        them, which is why it sits last before New collection
+        - the folder on screen when it was chosen is the TARGET, remembered for the whole run, and
+          the list then jumps to the ROOT: the folder being filled is the one place with nothing
+          to pick in it, most of all when it is new and empty. From there the list is the list as
+          always - folders and all - and the breadcrumb goes anywhere
+        - the action row becomes: Save, Sort by distance, Sort by name, Select all / Deselect all,
+          Filter, Close-or-back. Save says where things are going ("Add 3 to \"Trip\"") and is faded
+          while nothing is ticked, counting what actually MOVES rather than what is ticked (one
+          folder reads 1, whatever it holds)
+          - Select all and Deselect all share ONE slot: with nothing ticked it offers to tick the
+            rows on screen ("all" being what is in front of you, the list going a folder at a
+            time); with anything ticked it offers to clear the WHOLE selection, wherever it was
+            made, which is the way to start over. The icon shows the state (empty box /
+            ion-icon name="square-outline", ticked box / "checkbox-outline"), the label says the
+            action
+          - the last slot follows the ordinary list: inside a folder it is the back arrow, walking
+            up a level WITHOUT leaving the mode; only at the root is it Close, which asks
+        - a row's side actions shrink to what the mode is about: a collection offers Select then
+          Open (to look inside it), everything else offers Select alone. A sight offers nothing and
+          cannot be ticked - it has no collection of its own and travels with its path
+          - that action's icon shows the STATE - "checkbox-outline" ticked, "square-outline" empty -
+            while its label says what pressing it does (Select / Deselect). There is no separate
+            tick on the row: the blue row is the at-a-glance cue, and two marks saying the same
+            thing is one too many
+        - a TICKED row is blue, and so is its feature on the map: every ticked feature glows blue,
+          not just one. A collection glows nothing, a folder not being a thing on the map
+        - what a row's CLICK does depends on its kind, and never on where its side action is:
+          - a FOLDER is ticked by a click and OPENED by a double click, which leaves every tick
+            exactly as it was - the folder's own and its parents' alike. The whole selection is
+            put back rather than the first click's toggle being undone: toggling twice is not a
+            no-op, since letting a folder go also frees the folders it sits in, and toggling back
+            would re-tick the one and not the others. Looking inside changes nothing
+          - a FEATURE behaves as it does in the ordinary list: the first click frames it (zoom out
+            only, never panning), a slower second click flies to it, and nothing opens while
+            picking. Ticking it is its side action's job - looking at something should not be the
+            same gesture as choosing it
+          - a SIGHT can be framed and flown to the same way, and never ticked
+        - clicking a FEATURE ON THE MAP ticks it - a path by its line or either end vertex
+        - TICKING A FOLDER ticks everything inside it, sub-folders and features alike, which is also
+          what makes those features glow where they are drawn
+          - and unticking anything inside a ticked folder UNTICKS THAT FOLDER, leaving its other
+            contents ticked: a ticked folder claims "all of this moves", and that stops being true
+            the moment a piece of it is let go. The siblings are then filed one by one instead
+        - the map context menu drops its four ways to CREATE (Add marker here, Add sight here,
+          Create path here, Record path) for the duration, keeping only Center / Fly / Navigate
+          here: looking around for what to pick is exactly what one does here, and a new marker
+          arriving mid-pick is not
+        - Close, and a click on bare map, both ask - "Cancel selecting", with Discard selection
+          (red) then Close - and only when something is ticked. Giving up moves nothing. Swiping
+          the panel away drops the mode with it, there being no list left to pick from
+        - however it ends - saved, cancelled or dropped - the list reopens the folder that was
+          being FILLED, not wherever the hunt for features ended
+        - SAVE files everything ticked into the target: a feature lives in exactly one collection,
+          so this is a MOVE, and it leaves wherever it was. A collection moves with its whole
+          subtree, which is why a folder cannot be dropped into itself or into one of its own
+          descendants - those picks are refused by name, the rest still go - and the list lands in
+          the folder just filled, where the answer is
+          - only the TOPMOST picks are moved: anything sitting inside a ticked folder travels with
+            that folder, and moving it on its own would take it out of the folder and flatten the
+            subtree
+    - Sort by distance (asc/desc) - ion-icon name="radio-outline", distances are always measured from the map center
+    - Sort by name (asc/desc) - ion-icon "text-outline"
+    - Filter - ion-icon name="filter-outline" - one dialog in place of the four show/hide
+      toggles that used to sit in this row: Markers, Sights, Paths with the four travel modes
+      (Free/Foot/Bike/Car - the icon each path row already shows) NESTED and indented under it,
+      and Hidden features. Cancel discards, Apply commits
+      - the OFFLINE rows - Base map, Offline regions, Hidden regions - are not here: they are
+        offered in the offline maps panel, which lists the things they govern. That panel shows
+        BOTH sets, under a hairline, the features behind it being drawn all the same; this row's
+        dialog shows the feature rows alone
+      - so each Filter icon is tinted only for rows its own dialog offers: this one for the
+        feature rows, the offline panel's for either set
+      - a modal of our own, not an IonAlert: Ionic's .alert-dark reaches the wrapper, title and
+        inputs but not .alert-checkbox-label, so the labels were unreadable on the dark card;
+        its button row was not ours to centre; and an alert will not let one checkbox drive
+        another (AlertInput's handler reports only its own box). Built like RenameModal
+      - "Paths" is NOT stored: it IS "any mode on". Ticking it ticks all four modes, unticking it
+        unticks all four, ticking any mode shows it ticked, unticking the last shows it unticked,
+        and a partial selection shows a DASH rather than a tick - one fact with one source, so
+        parent and children cannot contradict each other. Apply writes the derived paths flag, so
+        every reader downstream is untouched
+      - with every mode off no path shows, whatever else is ticked
+      - a sight has no mode of its own and follows its path's: filtering out a path's mode takes
+        its sights with it, even with Sights still ticked
+      - the filter governs the MAP as well as the list, like every other filter here - the mode
+        test lives in one helper (pathModeAllowed) read by both the list builder and
+        applyFeatureVisibility, so the two cannot drift apart
+      - the icon is tinted orange while any box is off, since one summary icon has to say what
+        four self-dimming toggles used to, or a filtered list looks like an empty one
+    - Share - ion-icon name="share-social-outline" - a chooser: Copy link to features, Copy
+      embedded features, Export features (chooser style as in the detail panel)
+    - Offline map - ion-icon name="globe-outline" - opens the offline maps panel; the features
+      list gives way to it, because the two panels' render conditions are independent and would
+      otherwise stack (same for the side-menu route)
+    - Close - ion-icon name="close-outline" - at the ROOT only. Inside a folder this slot is
+      the way out of it instead: ion-icon name="arrow-back-outline", one level up to the
+      folder's parent, the same back arrow the detail panel returns with (forward means going
+      IN, which is what the rows' Open uses). Nothing is closed from inside a folder - there is
+      a level to leave first
+- list of features with name and details showing for marker/sight - coordinates, for path - snapping, distance, duration (for snapped paths)
+- path item/header icon by snapping 
+    - free - ion-icon name="analytics-outline"
+    - foot - ion-icon name="walk-outline"
+    - bike - ion-icon name="bicycle-outline"
+    - car - ion-icon name="car-outline"
+- sights are not listed here - they are listed, indented, in their path's detail panel, so a path's
+  sights appear when the path is opened and are gone once it is closed; the Show/Hide Sights toggle
+  still governs whether they show on the map
+- a hidden feature shows ion-icon name="eye-off-outline" at the end of its row,
+  in the slot the save icon used to use; it is only a mark, unhiding is the row's side action
+- the map shows only what the list shows: the features filed DIRECTLY in the folder the list is
+  drilled into, root meaning "in no folder at all" - so entering a folder is a way to look at it
+  alone, and a sub-folder's contents stay off the map until you enter that too. A sight follows its
+  path. It tracks the active folder, which outlives the list panel, so closing the list does not
+  bring everything back; stepping out to the root does
+- three things are drawn whatever the folder says: the feature whose detail panel is open (so
+  opening one from the map cannot hide it), a path still being drawn or recorded, and the path
+  currently being navigated or traced. An import drills the list into its own folder, so what just
+  arrived is never out of sight
+  - "being navigated or traced" means the ACTIVE path, not any path flagged as a route: that flag
+    is persisted, so testing it exempted every route ever saved for the rest of its life, and
+    after a reload a route filed in a folder was drawn at root while the list correctly left it
+    out. A trace in progress is deliberately left "finished", so being the active path is what
+    keeps it on the map while it is walked
+  - the scope pass runs again whenever a path's map layers are created, not just when the
+    folder or filter changes: layers are added with no visibility, so they come up visible, and
+    on a reload they are added LATE - the helper defers itself every 100 ms until the style has
+    loaded. A pass that ran in between hid the path's vertices but found no layer to hide, which
+    showed a path in a closed folder as a bare line with no start or end vertex
+- mouse over a row glows its feature GREY on the map and shows that row's SIDE ACTIONS, which go
+  again when the pointer leaves. No camera move, and no coloured background - the pointer says what
+  can be done with a row, it never says "selected". On touch there is no hover and the first tap
+  does the revealing, as it always did
+- the first click SELECTS the row: a soft blue background, its side actions kept there, and the
+  feature framed and glowing blue on the map
+- what the SECOND click does depends on how fast it came, measured from the click that selected the
+  row (300 ms, the window the rest of the app uses):
+    - a DOUBLE click opens the feature's detail panel, or enters the folder, where it turns orange
+    - a slower second click FLIES to the feature - the camera move the detail panel's rocket does,
+      panel-aware, without opening anything. On a folder it does nothing: a folder has no geometry
+      of its own, so there is nothing to fly to
+    - nothing is delayed to tell the two apart: at the second click the gap since the first is
+      already known. The same from a tap, where the double tap is the same gesture
+    - the row's own "Open" side action is still the spelled-out way in
+- nothing is draggable from the list: selecting a marker only lights and frames it, and selecting a
+  path does not offer its sights either. A feature becomes draggable when its own detail panel is
+  open - picking something out of a list should not be a way to move it by accident
+- framing only ever zooms OUT, until everything the row stands for clears the panel: it never pans,
+  so the user keeps their bearings, and never zooms in, so a single marker is not dived at. A row
+  whose features are already in view moves the camera not at all
+- on touch devices there is no long press on rows, and on rows that open nothing (detail header,
+  description, tracing record) the second tap hides the actions again
+- when feature detail panel closes then feature list panel reopens (in same height level and same collection) 
+- when user click on feature while feature list is opened then closing feature detail panel it will reopen feature list
+
+FEATURE COLLECTIONS
+    - icon: folder-open
+    - side actions: rename, duplicate, show/hide, delete
+    - remember sort after reopening feature list
+    - remember the feature collection that is opened, when adding marker or creating path save at the opened feature collection
+    - row interaction: same as feature rows except that a folder row moves no camera - its contents
+      are not on the map while the list is outside it, so there is nothing to bring into view:
+      mouse over reveals the side actions, the first click enters the folder; on touch the first
+      tap reveals and the second enters. The icon is part of the row and opens nothing by itself
+    - duplicate on a folder copies the folder, its sub-folders and all of their contents; the copy is
+      a sibling of the original and the copies keep their own names inside the new folders
+    - back affordance: the sticky ← <name> row at the top of the list is clickable and leaves the
+      collection, and inside a folder the last toolbar button is a back arrow that goes up one
+      level too (see FEATURES LIST PANEL) - it closes the panel only at the root
+    - everything is saved as it is created - added, drawn, recorded, imported - there is no save action
+    - every date and time the app writes itself - import folder names, recorded path names, tracing
+      records - is yyyy-mm-dd and 24h regardless of the device locale: unambiguous everywhere, and
+      dated names sort chronologically under the list's A-Z sort
+    - nesting: unlimited depth. A folder becomes a child by being created inside an open folder
+      (the create row shows at every level); there is no move action yet, so that is the only way in.
+      The list always shows one level - no indentation, no expanding in place - and the breadcrumb
+      walks back out: $root / folder / folder, every earlier step clickable, the last one bold;
+      past five steps the middle folds into an inert "..."
+    - ordering: Collections pin to the top of each list at every level, name-ascending,
+      independent of the feature sort
+    - a folder row reads "2 folders · 5 features": sub-folders are the direct children, features are
+      the whole subtree, a zero side is dropped, and a folder with nothing at all reads "Empty"
+    - show/hide: cascade to the whole subtree at any depth, but not override - unhiding a folder
+      restores the per-item state the user left behind. Inside a hidden folder with the hidden
+      filter off the list shows nothing
+    - delete: Ask delete contents, or keep contents - keep lifts the direct children, features and
+      sub-folders alike, one level up to the deleted folder's parent; delete takes the whole
+      subtree. Skip the dialog only when the folder holds nothing at all. Either way the list
+      falls back to that parent if it was standing inside what went
+    - three features deleted in a row out of ONE folder reads as clearing it out, so the app
+      offers to finish the job: "Delete the remaining N in <folder>? The collection itself
+      stays." It deletes the folder's features AND its sub-folders, leaving the folder empty -
+      so the view being stood in survives, which is why this is not the delete-collection
+      dialog above. One undo toast covers the lot
+      - counted wherever a feature is deleted from, list or detail panel, so the run is the
+        user's run and not one panel's
+      - the run is per folder: a delete somewhere else restarts the count at one
+      - an UNDO resets the run to zero - putting one back says the opposite of wanting them all
+        gone - and so does the offer itself, however it is answered
+      - only a real folder can be cleared: at the root "everything in here" is every feature
+        there is, which is the side menu's Delete all features, a different question
+      - asked only while something is actually left to delete
+    * to collections, paths, sights and markers add move-icon to move them in another collection or at root
+    - after stopped recording path name it "Path created at yyyy-mm-dd" and save it in the root
+    - imported features go in one folder per import, named "Imported on yyyy-mm-dd" and always
+      placed in the root whatever folder the list is showing - an import arrives from outside the
+      app, so the one obvious place to find it wins; a second import the same day is
+      "Imported on yyyy-mm-dd (2)"; one share link is one import however many features it carries;
+      undoing an import removes its folder if nothing is left in it
+    - the import toast stays until the user dismisses it (its x, or swiping it away), unlike
+      every other undo toast, which expires after 5 s: it names what arrived and is meant to
+      stay readable. Its Undo lives exactly as long, so an Undo pressed much later still
+      removes the import - any renaming or sights added since included. Dismissing commits it
+
 FEATURE DETAIL PANEL
 - opening on left mouse click / tap on feature
 - on landscape - left sidebar
@@ -375,12 +525,10 @@ FEATURE DETAIL PANEL
     - Record / Trace - ion-icon name="ribbon-outline". On a path it starts tracing it; on a
       marker or sight it records a visit - see RECORDS below. It is NOT one of the header row's
       side actions any more
-    - Share marker/sight/path - ion-icon name="share-social-outline" - opens a chooser, each
-      choice naming what it acts on: "Copy link to path", "Copy embed code for path",
-      "Export path to file" - and the same with sight or marker in place of path. The three used
-      to be three icons of their own; the chooser runs the same handlers, and the export choice
-      opens the format alert only once the chooser has closed, so there is never more than one
-      overlay up
+    - Share marker/sight/path - ion-icon name="share-social-outline" - opens a chooser:
+      Copy link, Copy embedded code, Export to file. The three used to be three icons of their
+      own; the chooser runs the same handlers, and "Export to file" opens the format alert only
+      once the chooser has closed, so there is never more than one overlay up
       - CHOOSER STYLE, shared by this and the Export format alert (class .choice-alert): choices
         are full-width rows in sentence case - so "RontoJSON" keeps its own casing rather than
         being shouted - that light up on mouse over (hover: hover only, so a tap leaves nothing
@@ -535,191 +683,6 @@ FEATURE DETAIL PANEL
     re-held in place. A sight deleted during the edit stays deleted and gets nothing back
   - Done keeps them deleted. There is no undo: putting records back onto a geometry that has since
     moved is the state the whole rule exists to prevent, so the dialog is the confirmation
-
-FEATURES LIST PANEL
-- opening on menu option "Features list"
-- on landscape - left sidebar
-- on portrait - peeking bottom sheet (peek lvl. 0. - height: 25dvh, mid lvl. 1. - height: 50dvh, expanded lvl. 2. - height: 75dvh)
-- action icons: Add, Sort by distance, Sort by name, Share, Offline map, Filter, Close/Up
-    - Filter sits last before the way out, the slot it holds in all three panels
-    - Add - ion-icon name="add-outline" - a chooser: New marker, New path, Record path,
-      Import features, Select features to add, New collection. All of these are in the side menu too, which keeps them;
-      the row is the quick route while you are looking at features
-      - there is no longer a "Create new feature collection" row at the foot of the list: the
-        chooser's New collection does the same thing, filing into whatever folder is on screen
-        (handleCreateCollection reads the open level itself, wherever it is called from)
-      - SELECT FEATURES TO ADD fills a folder with what already exists, rather than making
-        something new - it is the one entry in the chooser that moves things rather than creating
-        them, which is why it sits last before New collection
-        - the folder on screen when it was chosen is the TARGET, remembered for the whole run, and
-          the list STAYS THERE: the user asked to add to this folder, and being moved somewhere
-          else to do it is disorienting. The list is the list as always - folders and all - with
-          the back arrow and the breadcrumb going anywhere
-          - so on a folder that already holds things the first screen has nothing to offer, since
-            what is already filed there cannot be ticked (below). That is the price of starting
-            where the user is, and the way to the rest is one step out
-        - the action row becomes: Save, Sort by distance, Sort by name, Select all / Deselect all,
-          Filter, Back-or-Close. Save says where things are going ("Add 3 to \"Trip\"") and is faded
-          while nothing is ticked, counting what actually MOVES rather than what is ticked (one
-          folder reads 1, whatever it holds)
-          - Select all (ion-icon name="checkbox-outline", a ticked box) ticks the rows on screen -
-            "all" being what is in front of you, the list going a folder at a time. Deselect all
-            ("square-outline", an empty one) clears the WHOLE selection, wherever it was made,
-            which is the way to start over, and is faded while nothing is ticked. Each icon says
-            what pressing it does
-          - the last slot follows the ordinary list: inside a folder it is the back arrow, walking
-            up a level WITHOUT leaving the mode, and only at the root is it Close, which asks.
-            Nothing is given up from inside a folder - there is a level to leave first
-        - a row's side actions shrink to what the mode is about: a collection offers Select then
-          Open (to look inside it), everything else offers Select alone
-        - and some rows cannot be ticked at all, so they offer no Select - there is nothing it
-          could mean:
-          - anything already filed DIRECTLY in the target, feature or sub-folder: it is home
-          - the TARGET'S OWN row, which Save would refuse anyway
-          - a SIGHT, which has no collection of its own and travels with its path
-          The same test guards every route in - the row's click and its action, a click on the
-          feature out on the map, and Select all - so none of them can tick what the others will
-          not
-          - that action's icon shows the STATE - "checkbox-outline" ticked, "square-outline" empty -
-            while its label says what pressing it does (Select / Deselect). There is no separate
-            tick on the row: the blue row is the at-a-glance cue, and two marks saying the same
-            thing is one too many
-          - a TICKED row keeps its actions in view without being hovered or tapped again: the tick
-            is undone from the same place it was made, which on a touch screen is the difference
-            between a reversible choice and a stuck one
-        - a TICKED row is blue, and so is its feature on the map: every ticked feature glows blue,
-          not just one. A collection glows nothing, a folder not being a thing on the map
-        - a ticked PATH takes its sights with it on screen as well: their rows turn blue and their
-          markers glow, since that is exactly what will travel with the path
-        - what a row's CLICK does depends on its kind, and never on where its side action is:
-          - a FOLDER is ticked by a click and OPENED by a double click, which leaves every tick
-            exactly as it was - the folder's own and its parents' alike. The whole selection is
-            put back rather than the first click's toggle being undone: toggling twice is not a
-            no-op, since letting a folder go also frees the folders it sits in, and toggling back
-            would re-tick the one and not the others. Looking inside changes nothing
-          - a FEATURE behaves as it does in the ordinary list: the first click frames it (zoom out
-            only, never panning), a slower second click flies to it, and nothing opens while
-            picking. Ticking it is its side action's job - looking at something should not be the
-            same gesture as choosing it
-          - a SIGHT can be framed and flown to the same way, and never ticked
-        - clicking a FEATURE ON THE MAP ticks it - a path by its line or either end vertex
-        - TICKING A FOLDER ticks everything inside it, sub-folders and features alike, which is also
-          what makes those features glow where they are drawn
-          - and unticking anything inside a ticked folder UNTICKS THAT FOLDER, leaving its other
-            contents ticked: a ticked folder claims "all of this moves", and that stops being true
-            the moment a piece of it is let go. The siblings are then filed one by one instead
-        - the map context menu drops its four ways to CREATE (Add marker here, Add sight here,
-          Create path here, Record path) for the duration, keeping only Center / Fly / Navigate
-          here: looking around for what to pick is exactly what one does here, and a new marker
-          arriving mid-pick is not
-        - Close, and a click on bare map, both ask - "Cancel selecting", with Discard selection
-          (red) then Close - and only when something is ticked. Giving up moves nothing. Swiping
-          the panel away drops the mode with it, there being no list left to pick from
-        - however it ends - saved, cancelled or dropped - the list reopens the folder that was
-          being FILLED, not wherever the hunt for features ended
-        - SAVE files everything ticked into the target: a feature lives in exactly one collection,
-          so this is a MOVE, and it leaves wherever it was. A collection moves with its whole
-          subtree, which is why a folder cannot be dropped into itself or into one of its own
-          descendants - those picks are refused by name, the rest still go - and the list lands in
-          the folder just filled, where the answer is
-          - only the TOPMOST picks are moved: anything sitting inside a ticked folder travels with
-            that folder, and moving it on its own would take it out of the folder and flatten the
-            subtree
-    - Sort by distance (asc/desc) - ion-icon name="radio-outline", distances are always measured from the map center
-    - Sort by name (asc/desc) - ion-icon "text-outline"
-    - Filter - ion-icon name="filter-outline" - one dialog in place of the four show/hide
-      toggles that used to sit in this row: Markers, Sights, Paths with the four travel modes
-      (Free/Foot/Bike/Car - the icon each path row already shows) NESTED and indented under it,
-      and Hidden features. Cancel discards, Apply commits
-      - the OFFLINE rows - Base map, Offline regions, Hidden regions - are not here: they are
-        offered in the offline maps panel, which lists the things they govern. That panel shows
-        BOTH sets, under a hairline, the features behind it being drawn all the same; this row's
-        dialog shows the feature rows alone
-      - so each Filter icon is tinted only for rows its own dialog offers: this one for the
-        feature rows, the offline panel's for either set
-      - a modal of our own, not an IonAlert: Ionic's .alert-dark reaches the wrapper, title and
-        inputs but not .alert-checkbox-label, so the labels were unreadable on the dark card;
-        its button row was not ours to centre; and an alert will not let one checkbox drive
-        another (AlertInput's handler reports only its own box). Built like RenameModal
-      - "Paths" is NOT stored: it IS "any mode on". Ticking it ticks all four modes, unticking it
-        unticks all four, ticking any mode shows it ticked, unticking the last shows it unticked,
-        and a partial selection shows a DASH rather than a tick - one fact with one source, so
-        parent and children cannot contradict each other. Apply writes the derived paths flag, so
-        every reader downstream is untouched
-      - with every mode off no path shows, whatever else is ticked
-      - a sight has no mode of its own and follows its path's: filtering out a path's mode takes
-        its sights with it, even with Sights still ticked
-      - the filter governs the MAP as well as the list, like every other filter here - the mode
-        test lives in one helper (pathModeAllowed) read by both the list builder and
-        applyFeatureVisibility, so the two cannot drift apart
-      - the icon is tinted orange while any box is off, since one summary icon has to say what
-        four self-dimming toggles used to, or a filtered list looks like an empty one
-    - Share - ion-icon name="share-social-outline" - a chooser: Copy link to features, Copy embed
-      code for features, Export features to file (chooser style as in the detail panel). One file
-      per export, in the one format the next alert asks for
-    - Offline map - ion-icon name="globe-outline" - opens the offline maps panel; the features
-      list gives way to it, because the two panels' render conditions are independent and would
-      otherwise stack (same for the side-menu route)
-    - Close - ion-icon name="close-outline" - at the ROOT only. Inside a folder this slot is
-      the way out of it instead: ion-icon name="arrow-back-outline", one level up to the
-      folder's parent, the same back arrow the detail panel returns with (forward means going
-      IN, which is what the rows' Open uses). Nothing is closed from inside a folder - there is
-      a level to leave first
-- list of features with name and details showing for marker/sight - coordinates, for path - snapping, distance, duration (for snapped paths)
-- path item/header icon by snapping 
-    - free - ion-icon name="analytics-outline"
-    - foot - ion-icon name="walk-outline"
-    - bike - ion-icon name="bicycle-outline"
-    - car - ion-icon name="car-outline"
-- sights are not listed here - they are listed, indented, in their path's detail panel, so a path's
-  sights appear when the path is opened and are gone once it is closed; the Show/Hide Sights toggle
-  still governs whether they show on the map
-- a hidden feature shows ion-icon name="eye-off-outline" at the end of its row,
-  in the slot the save icon used to use; it is only a mark, unhiding is the row's side action
-- the map shows only what the list shows: the features filed DIRECTLY in the folder the list is
-  drilled into, root meaning "in no folder at all" - so entering a folder is a way to look at it
-  alone, and a sub-folder's contents stay off the map until you enter that too. A sight follows its
-  path. It tracks the active folder, which outlives the list panel, so closing the list does not
-  bring everything back; stepping out to the root does
-- three things are drawn whatever the folder says: the feature whose detail panel is open (so
-  opening one from the map cannot hide it), a path still being drawn or recorded, and the path
-  currently being navigated or traced. An import drills the list into its own folder, so what just
-  arrived is never out of sight
-  - "being navigated or traced" means the ACTIVE path, not any path flagged as a route: that flag
-    is persisted, so testing it exempted every route ever saved for the rest of its life, and
-    after a reload a route filed in a folder was drawn at root while the list correctly left it
-    out. A trace in progress is deliberately left "finished", so being the active path is what
-    keeps it on the map while it is walked
-  - the scope pass runs again whenever a path's map layers are created, not just when the
-    folder or filter changes: layers are added with no visibility, so they come up visible, and
-    on a reload they are added LATE - the helper defers itself every 100 ms until the style has
-    loaded. A pass that ran in between hid the path's vertices but found no layer to hide, which
-    showed a path in a closed folder as a bare line with no start or end vertex
-- mouse over a row glows its feature GREY on the map and shows that row's SIDE ACTIONS, which go
-  again when the pointer leaves. No camera move, and no coloured background - the pointer says what
-  can be done with a row, it never says "selected". On touch there is no hover and the first tap
-  does the revealing, as it always did
-- the first click SELECTS the row: a soft blue background, its side actions kept there, and the
-  feature framed and glowing blue on the map
-- what the SECOND click does depends on how fast it came, measured from the click that selected the
-  row (300 ms, the window the rest of the app uses):
-    - a DOUBLE click opens the feature's detail panel, or enters the folder, where it turns orange
-    - a slower second click FLIES to the feature - the camera move the detail panel's rocket does,
-      panel-aware, without opening anything. On a folder it does nothing: a folder has no geometry
-      of its own, so there is nothing to fly to
-    - nothing is delayed to tell the two apart: at the second click the gap since the first is
-      already known. The same from a tap, where the double tap is the same gesture
-    - the row's own "Open" side action is still the spelled-out way in
-- nothing is draggable from the list: selecting a marker only lights and frames it, and selecting a
-  path does not offer its sights either. A feature becomes draggable when its own detail panel is
-  open - picking something out of a list should not be a way to move it by accident
-- framing only ever zooms OUT, until everything the row stands for clears the panel: it never pans,
-  so the user keeps their bearings, and never zooms in, so a single marker is not dived at. A row
-  whose features are already in view moves the camera not at all
-- on touch devices there is no long press on rows, and on rows that open nothing (detail header,
-  description, tracing record) the second tap hides the actions again
-- when feature detail panel closes then feature list panel reopens (in same height level and same collection) 
-- when user click on feature while feature list is opened then closing feature detail panel it will reopen feature list
 
 OFFLINE MAPS PANEL
 - opening on menu option "Offline maps"
