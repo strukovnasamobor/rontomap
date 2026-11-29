@@ -1,8 +1,6 @@
-- main action and side menu option review, filter by foot/bike/car, moving features in other collections, creating new collections
-
-FEATURE COLLECTIONS - review with feature list panel and feature detail panel
+FEATURE COLLECTIONS
     - icon: folder-open
-    * main actions in folders: sort-dist, sort-name, filter, link, embedded, export, back
+    - main actions in folders: sort-dist, sort-name, filter, link, embedded, export, back
     - side actions on folders: rename, duplicate, show/hide, delete
     - remember sort after reopening feature list
     - remember the feature collection that is opened, when adding marker or creating path save at the opened feature collection
@@ -60,15 +58,9 @@ FEATURE COLLECTIONS - review with feature list panel and feature detail panel
       stay readable. Its Undo lives exactly as long, so an Undo pressed much later still
       removes the import - any renaming or sights added since included. Dismissing commits it
 
-PARALLEL ACTIONS - review
-- https://docs.google.com/spreadsheets/d/1no5W-1mDotm4eKghzjjsqetgft5C3l7uLmeSO7iH2jw/edit?gid=1762517575#gid=1762517575
-
-- publish new version on Google Play
-- remove localhost iz url-a mapbox
-
 ============================================================================================================================================================
 CURRENT VERSION
-Ver. 1.4.0 (9)
+Ver. 2.0.0 (10)
 
 GOAL
 Free (no ads) and simple 3D map for orientation (online and offline), for navigation (online and offline only on Android), for creating and sharing map 
@@ -216,6 +208,10 @@ UI DESIGN & INTERACTIONS
     - Create path here
     - Record path (no "here": a recording starts from the user's position, not the clicked
       point; hidden while a recording is running, as in the side menu)
+    - all four of those CREATING entries are hidden while features are being picked for a
+      collection (the list's Add > Select features to add): nothing is created in the middle of
+      filing what already exists. The three camera entries stay - looking around for what to pick
+      is exactly what one does there
 - mouse wheel => zoom in/out
 - mouse over feature (alias cursor icon)
 - mouse over draggable feature (grab cursor icon)
@@ -545,11 +541,88 @@ FEATURES LIST PANEL
 - action icons: Add, Sort by distance, Sort by name, Share, Offline map, Filter, Close/Up
     - Filter sits last before the way out, the slot it holds in all three panels
     - Add - ion-icon name="add-outline" - a chooser: New marker, New path, Record path,
-      Import features, New collection. All of these are in the side menu too, which keeps them;
+      Import features, Select features to add, New collection. All of these are in the side menu too, which keeps them;
       the row is the quick route while you are looking at features
       - there is no longer a "Create new feature collection" row at the foot of the list: the
         chooser's New collection does the same thing, filing into whatever folder is on screen
         (handleCreateCollection reads the open level itself, wherever it is called from)
+      - SELECT FEATURES TO ADD fills a folder with what already exists, rather than making
+        something new - it is the one entry in the chooser that moves things rather than creating
+        them, which is why it sits last before New collection
+        - the folder on screen when it was chosen is the TARGET, remembered for the whole run, and
+          the list STAYS THERE: the user asked to add to this folder, and being moved somewhere
+          else to do it is disorienting. The list is the list as always - folders and all - with
+          the back arrow and the breadcrumb going anywhere
+          - so on a folder that already holds things the first screen has nothing to offer, since
+            what is already filed there cannot be ticked (below). That is the price of starting
+            where the user is, and the way to the rest is one step out
+        - the action row becomes: Save, Sort by distance, Sort by name, Select all / Deselect all,
+          Filter, Back-or-Close. Save says where things are going ("Add 3 to \"Trip\"") and is faded
+          while nothing is ticked, counting what actually MOVES rather than what is ticked (one
+          folder reads 1, whatever it holds)
+          - Select all (ion-icon name="checkbox-outline", a ticked box) ticks the rows on screen -
+            "all" being what is in front of you, the list going a folder at a time. Deselect all
+            ("square-outline", an empty one) clears the WHOLE selection, wherever it was made,
+            which is the way to start over, and is faded while nothing is ticked. Each icon says
+            what pressing it does
+          - the last slot follows the ordinary list: inside a folder it is the back arrow, walking
+            up a level WITHOUT leaving the mode, and only at the root is it Close, which asks.
+            Nothing is given up from inside a folder - there is a level to leave first
+        - a row's side actions shrink to what the mode is about: a collection offers Select then
+          Open (to look inside it), everything else offers Select alone
+        - and some rows cannot be ticked at all, so they offer no Select - there is nothing it
+          could mean:
+          - anything already filed DIRECTLY in the target, feature or sub-folder: it is home
+          - the TARGET'S OWN row, which Save would refuse anyway
+          - a SIGHT, which has no collection of its own and travels with its path
+          The same test guards every route in - the row's click and its action, a click on the
+          feature out on the map, and Select all - so none of them can tick what the others will
+          not
+          - that action's icon shows the STATE - "checkbox-outline" ticked, "square-outline" empty -
+            while its label says what pressing it does (Select / Deselect). There is no separate
+            tick on the row: the blue row is the at-a-glance cue, and two marks saying the same
+            thing is one too many
+          - a TICKED row keeps its actions in view without being hovered or tapped again: the tick
+            is undone from the same place it was made, which on a touch screen is the difference
+            between a reversible choice and a stuck one
+        - a TICKED row is blue, and so is its feature on the map: every ticked feature glows blue,
+          not just one. A collection glows nothing, a folder not being a thing on the map
+        - a ticked PATH takes its sights with it on screen as well: their rows turn blue and their
+          markers glow, since that is exactly what will travel with the path
+        - what a row's CLICK does depends on its kind, and never on where its side action is:
+          - a FOLDER is ticked by a click and OPENED by a double click, which leaves every tick
+            exactly as it was - the folder's own and its parents' alike. The whole selection is
+            put back rather than the first click's toggle being undone: toggling twice is not a
+            no-op, since letting a folder go also frees the folders it sits in, and toggling back
+            would re-tick the one and not the others. Looking inside changes nothing
+          - a FEATURE behaves as it does in the ordinary list: the first click frames it (zoom out
+            only, never panning), a slower second click flies to it, and nothing opens while
+            picking. Ticking it is its side action's job - looking at something should not be the
+            same gesture as choosing it
+          - a SIGHT can be framed and flown to the same way, and never ticked
+        - clicking a FEATURE ON THE MAP ticks it - a path by its line or either end vertex
+        - TICKING A FOLDER ticks everything inside it, sub-folders and features alike, which is also
+          what makes those features glow where they are drawn
+          - and unticking anything inside a ticked folder UNTICKS THAT FOLDER, leaving its other
+            contents ticked: a ticked folder claims "all of this moves", and that stops being true
+            the moment a piece of it is let go. The siblings are then filed one by one instead
+        - the map context menu drops its four ways to CREATE (Add marker here, Add sight here,
+          Create path here, Record path) for the duration, keeping only Center / Fly / Navigate
+          here: looking around for what to pick is exactly what one does here, and a new marker
+          arriving mid-pick is not
+        - Close, and a click on bare map, both ask - "Cancel selecting", with Discard selection
+          (red) then Close - and only when something is ticked. Giving up moves nothing. Swiping
+          the panel away drops the mode with it, there being no list left to pick from
+        - however it ends - saved, cancelled or dropped - the list reopens the folder that was
+          being FILLED, not wherever the hunt for features ended
+        - SAVE files everything ticked into the target: a feature lives in exactly one collection,
+          so this is a MOVE, and it leaves wherever it was. A collection moves with its whole
+          subtree, which is why a folder cannot be dropped into itself or into one of its own
+          descendants - those picks are refused by name, the rest still go - and the list lands in
+          the folder just filled, where the answer is
+          - only the TOPMOST picks are moved: anything sitting inside a ticked folder travels with
+            that folder, and moving it on its own would take it out of the folder and flatten the
+            subtree
     - Sort by distance (asc/desc) - ion-icon name="radio-outline", distances are always measured from the map center
     - Sort by name (asc/desc) - ion-icon "text-outline"
     - Filter - ion-icon name="filter-outline" - one dialog in place of the four show/hide
