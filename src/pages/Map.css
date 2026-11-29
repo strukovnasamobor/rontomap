@@ -1559,8 +1559,11 @@ textarea.rename-modal-input {
 }
 
 /* Only the icon fades: opacity on the button itself would make it a stacking
-   context, trapping its tooltip underneath the buttons that follow it. */
-.panel-actions .action-icon-btn.panel-filter-off > ion-icon { opacity: 0.35; }
+   context, trapping its tooltip underneath the buttons that follow it.
+   Not scoped to .panel-actions: a row's own side actions fade the same way -
+   the dead checkbox on a feature that is already in the collection being
+   filled, for one - and scoping it to the toolbar left those looking live. */
+.action-icon-btn.panel-filter-off > ion-icon { opacity: 0.35; }
 
 .panel-list-icon {
   font-size: 16px;

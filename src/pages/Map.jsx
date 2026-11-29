@@ -1000,9 +1000,6 @@ export default function Map() {
   const selectModeRef = useRef(null);
   const toggleAddSelectionRef = useRef(null);
   const requestLeaveSelectFeaturesRef = useRef(null);
-  // The selection as it stood before the last click on a folder row, so a
-  // double click on that row can put it back and simply open the folder.
-  const pickUndoRef = useRef(null);
   // Which collection the features list is drilled into; null is the root list.
   // Folders nest to any depth, so this is the leaf of the trail on screen — the
   // list only ever shows one level and the breadcrumb walks back out.
@@ -9240,30 +9237,24 @@ export default function Map() {
   //    collection of its own and travels with its path.
   const handlePickRowClick = (row) => {
     const fast = isFastSecondClick(row.ref);
-    if (row.type === "collection") {
-      // A double click OPENS the folder and leaves the ticks exactly as they
-      // were - which is why the whole selection is put back rather than the
-      // first click's toggle being undone. Toggling twice is not a no-op: a
-      // folder ticked THROUGH ITS PARENT loses the parent on the way out (that
-      // is the rule - letting a piece go frees the folder), and toggling back
-      // would re-tick the folder alone. Restoring the set says what was meant:
-      // nothing about the picking changed, the user only looked inside.
-      if (fast && pickUndoRef.current?.key === row.ref) {
-        setAddSelection(pickUndoRef.current.set);
-        pickUndoRef.current = null;
-        openFeatureListItem(row);
-        return;
-      }
-      pickUndoRef.current = { key: row.ref, set: new Set(addSelection) };
-      toggleAddSelection(row.ref);
+    // A double click on a FOLDER opens it. Nothing is ticked on the way, so
+    // there is nothing to put back either: looking inside is just looking.
+    if (fast && row.type === "collection") {
+      openFeatureListItem(row);
       return;
     }
+    // Every other click only brings the row's own actions out - and, for
+    // anything with a place on the map, frames it. TICKING IS THE SELECT
+    // ACTION'S JOB, for a folder exactly as for a feature: choosing something
+    // should not be a side effect of pointing at it. A folder frames nothing
+    // (rowMapCoords gives it no coordinates), so for it this is only the
+    // reveal.
     if (selectedFeatureListRef !== row.ref) {
       selectFeatureListRow(row);
       return;
     }
     // Nothing opens while picking, so a fast second click has nothing to do.
-    if (!fast) flyToCoords(rowMapCoords(row));
+    if (!fast && row.type !== "collection") flyToCoords(rowMapCoords(row));
   };
 
   const handleRowClick = (row) => {
@@ -9672,7 +9663,6 @@ export default function Map() {
   };
 
   const leaveSelectFeatures = () => {
-    pickUndoRef.current = null;
     // Back to the folder that was being filled. The mode began by jumping to
     // the root to find things, so without this the user is left wherever the
     // hunt ended rather than where they started.
@@ -13242,8 +13232,8 @@ export default function Map() {
             <div className="side-menu-separator" />
             <button onClick={() => { setIsSideMenuOpen(false); setSelectedFeature(null); setSheetLevel(preferredSheetLevel.current); setOpenFeaturesList(true); }}>Features list</button>
             <button onClick={() => { setIsSideMenuOpen(false); handleCopyFeatures(); }}>Copy link to features</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleCopyEmbeddedFeatures(); }}>Copy embedded features</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleExportAll(); }}>Export features</button>
+            <button onClick={() => { setIsSideMenuOpen(false); handleCopyEmbeddedFeatures(); }}>Copy embed code for features</button>
+            <button onClick={() => { setIsSideMenuOpen(false); handleExportAll(); }}>Export features to file</button>
             <button onClick={() => { setIsSideMenuOpen(false); handleImportFeatures(); }}>Import features</button>
             <button onClick={() => { setIsSideMenuOpen(false); handleDeleteAllFeatures(); }}>Delete all features</button>
             <div className="side-menu-separator" />
@@ -13505,7 +13495,6 @@ export default function Map() {
                     label="Deselect all"
                     onClick={() => {
                       if (inPickTarget || !addSelection.size) return;
-                      pickUndoRef.current = null;
                       setAddSelection(new Set());
                     }}
                     className={`action-icon-btn${addSelection.size && !inPickTarget ? "" : " panel-filter-off"}`}
@@ -13570,8 +13559,8 @@ export default function Map() {
                   title: "Share features",
                   options: [
                     { text: "Copy link to features", run: handleCopyFeatures },
-                    { text: "Copy embedded features", run: handleCopyEmbeddedFeatures },
-                    { text: "Export features", run: handleExportAll },
+                    { text: "Copy embed code for features", run: handleCopyEmbeddedFeatures },
+                    { text: "Export features to file", run: handleExportAll },
                   ],
                 })}
               >
@@ -13719,6 +13708,26 @@ export default function Map() {
                               <IonIcon icon={ticked ? checkboxOutline : squareOutline} />
                             </ActionIconButton>
                           )}
+                          {/* Already where it is going: a faded box that does
+                              nothing, so the row says why it offers nothing
+                              rather than looking dead. The target's own row
+                              says it differently - it is not "in" itself. */}
+                          {!tickable && alreadyHome && (
+                            <ActionIconButton
+                              label={isCollection && row.ref._id === pickTarget
+                                ? "This is the collection being filled"
+                                : "Already in that collection"}
+                              onClick={(e) => e.stopPropagation()}
+                              className="action-icon-btn panel-filter-off"
+                            >
+                              <IonIcon icon={squareOutline} />
+                            </ActionIconButton>
+                          )}
+                          {/* Open is never dimmed, even on a row that is
+                              already home: it works, and a folder inside the
+                              target holds things that CAN be picked - this is
+                              the way to them. Only the box that does nothing
+                              is faded. */}
                           {isCollection && (
                             <ActionIconButton
                               label="Open collection"
@@ -13976,7 +13985,7 @@ export default function Map() {
               regionActionsShown("__base__") && (
                 <>
                   <ActionIconButton
-                    label="Update"
+                    label="Update base map"
                     onClick={(e) => {
                       e.stopPropagation();
                       enqueueDownload({ name: "Base map", run: () => ensureBaseMap({ force: true }) });
@@ -13985,7 +13994,7 @@ export default function Map() {
                     <IonIcon icon={refreshOutline} />
                   </ActionIconButton>
                   <ActionIconButton
-                    label="Delete"
+                    label="Delete base map"
                     onClick={(e) => { e.stopPropagation(); setOfflineBaseDeleteAlert(true); }}
                   >
                     <IonIcon icon={trashOutline} />
@@ -14166,13 +14175,13 @@ export default function Map() {
                           // nothing drawn to hide: throw it away, or try again.
                           <>
                             <ActionIconButton
-                              label="Delete"
+                              label="Delete region"
                               onClick={(e) => { e.stopPropagation(); handleDeleteOfflineRegion(r); }}
                             >
                               <IonIcon icon={trashOutline} />
                             </ActionIconButton>
                             <ActionIconButton
-                              label="Download"
+                              label="Download region"
                               onClick={(e) => { e.stopPropagation(); handleUpdateOfflineRegion(r, { isUpdate: false }); }}
                             >
                               <IonIcon icon={downloadOutline} />
@@ -14181,25 +14190,25 @@ export default function Map() {
                         ) : (
                           <>
                             <ActionIconButton
-                              label="Rename"
+                              label="Rename region"
                               onClick={(e) => { e.stopPropagation(); setRenameRegionTarget(r); }}
                             >
                               <IonIcon icon={pencilOutline} />
                             </ActionIconButton>
                             <ActionIconButton
-                              label="Update"
+                              label="Update region"
                               onClick={(e) => { e.stopPropagation(); handleUpdateOfflineRegion(r); }}
                             >
                               <IonIcon icon={refreshOutline} />
                             </ActionIconButton>
                             <ActionIconButton
-                              label="Delete"
+                              label="Delete region"
                               onClick={(e) => { e.stopPropagation(); handleDeleteOfflineRegion(r); }}
                             >
                               <IonIcon icon={trashOutline} />
                             </ActionIconButton>
                             <ActionIconButton
-                              label={hiddenRegionIds.has(r.id) ? "Show region" : "Hide region"}
+                              label={hiddenRegionIds.has(r.id) ? "Unhide region" : "Hide region"}
                               onClick={(e) => { e.stopPropagation(); toggleRegionHidden(r.id); }}
                             >
                               <IonIcon icon={hiddenRegionIds.has(r.id) ? eyeOffOutline : eyeOutline} />
@@ -14552,9 +14561,9 @@ export default function Map() {
                       onClick={() => setChooser({
                         title: "Share",
                         options: [
-                          { text: "Copy link", run: handleFeatureShare },
-                          { text: "Copy embedded code", run: handleFeatureEmbed },
-                          { text: "Export to file", run: handleFeatureExport },
+                          { text: `Copy link to ${featureNoun}`, run: handleFeatureShare },
+                          { text: `Copy embed code for ${featureNoun}`, run: handleFeatureEmbed },
+                          { text: `Export ${featureNoun} to file`, run: handleFeatureExport },
                         ],
                       })}
                     >

@@ -178,8 +178,8 @@ UI DESIGN & INTERACTIONS
 - right sidebar - side menu: STILL IN THE CODE BUT NO LONGER REACHABLE, since the hamburger that
   opened it was replaced by the zoom in/out icons. Everything it offered has another route -
   Features list: click empty map; Add marker / Create path / Record path / Import features: the
-  features list's Add chooser, or the map context menu; Copy link / Copy embedded / Export
-  features: the list's Share chooser; Offline maps: the list's Offline icon; About: the
+  features list's Add chooser, or the map context menu; Copy link to features / Copy embed code
+  for features / Export features to file: the list's Share chooser; Offline maps: the list's Offline icon; About: the
   attribution icon - EXCEPT "Delete all features", which now has no route at all
 - left mouse click / tap on map => features list panel opens (in embedded disabled) default sorted by the distance from map center when clicked
 - left mouse click / tap on feature => feature detail panel opens (in embedded disabled, posts marker-click/path-click to the embedding page instead)
@@ -283,8 +283,8 @@ SIDE MENU
     ==============================
     - Features list
     - Copy link to features
-    - Copy embedded features
-    - Export features
+    - Copy embed code for features
+    - Export features to file
     - Import features
     - Delete all features
     ==============================
@@ -375,10 +375,12 @@ FEATURE DETAIL PANEL
     - Record / Trace - ion-icon name="ribbon-outline". On a path it starts tracing it; on a
       marker or sight it records a visit - see RECORDS below. It is NOT one of the header row's
       side actions any more
-    - Share marker/sight/path - ion-icon name="share-social-outline" - opens a chooser:
-      Copy link, Copy embedded code, Export to file. The three used to be three icons of their
-      own; the chooser runs the same handlers, and "Export to file" opens the format alert only
-      once the chooser has closed, so there is never more than one overlay up
+    - Share marker/sight/path - ion-icon name="share-social-outline" - opens a chooser, each
+      choice naming what it acts on: "Copy link to path", "Copy embed code for path",
+      "Export path to file" - and the same with sight or marker in place of path. The three used
+      to be three icons of their own; the chooser runs the same handlers, and the export choice
+      opens the format alert only once the chooser has closed, so there is never more than one
+      overlay up
       - CHOOSER STYLE, shared by this and the Export format alert (class .choice-alert): choices
         are full-width rows in sentence case - so "RontoJSON" keeps its own casing rather than
         being shouted - that light up on mouse over (hover: hover only, so a tap leaves nothing
@@ -652,8 +654,9 @@ FEATURES LIST PANEL
         applyFeatureVisibility, so the two cannot drift apart
       - the icon is tinted orange while any box is off, since one summary icon has to say what
         four self-dimming toggles used to, or a filtered list looks like an empty one
-    - Share - ion-icon name="share-social-outline" - a chooser: Copy link to features, Copy
-      embedded features, Export features (chooser style as in the detail panel)
+    - Share - ion-icon name="share-social-outline" - a chooser: Copy link to features, Copy embed
+      code for features, Export features to file (chooser style as in the detail panel). One file
+      per export, in the one format the next alert asks for
     - Offline map - ion-icon name="globe-outline" - opens the offline maps panel; the features
       list gives way to it, because the two panels' render conditions are independent and would
       otherwise stack (same for the side-menu route)
