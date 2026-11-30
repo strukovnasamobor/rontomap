@@ -5,15 +5,62 @@
 
 /**
  * Collect all map features from the live refs into the RontoJSON schema.
- * Extracted from Map.jsx handleCopyFeatures / handleCopyFeaturesCode.
  *
  * @param {React.MutableRefObject} markersRef
  * @param {React.MutableRefObject} pathsRef
  * @param {Function} serializeSnappedSegments
+ * @param {RontoCamera} [camera]
+ * @param {Object[]} [collections] - every collection, so the folder tree travels too
  * @returns {RontoFeatureCollection}
  */
-export function collectFeatures(markersRef, pathsRef, serializeSnappedSegments, camera) {
-  const freeMarkers = markersRef.current.filter((m) => !m._sightPath);
+export function collectFeatures(markersRef, pathsRef, serializeSnappedSegments, camera, collections) {
+  return collectScoped(
+    {
+      markers: markersRef.current,
+      paths: pathsRef.current,
+      collections: collections || [],
+    },
+    serializeSnappedSegments,
+    camera,
+  );
+}
+
+/**
+ * The one collector. Takes plain arrays rather than refs, so the same code
+ * serves the whole map and one folder's subtree.
+ *
+ * Folders DO travel: `collections` is emitted alongside the features and each
+ * feature carries the minted id of its own folder. Ids are re-minted here
+ * (m1/p1/c1...) rather than reused, so a payload is self-contained and says
+ * nothing about the sender's storage - which also means a collectionId can
+ * only point at a collection in the same payload.
+ *
+ * Left out, as persistSavedFeatures leaves them out: a feature previewing its
+ * deletion inside the undo window, and a path still being drawn. Exporting
+ * either would hand over something the user has not got.
+ *
+ * @param {{markers: Object[], paths: Object[], collections?: Object[]}} src
+ * @param {Function} serializeSnappedSegments
+ * @param {RontoCamera} [camera]
+ * @returns {RontoFeatureCollection}
+ */
+export function collectScoped(src, serializeSnappedSegments, camera) {
+  const srcCollections = (src.collections || []).filter((c) => !c._pendingDelete);
+  // file id per collection, and the set of collections the payload holds - a
+  // feature filed outside it is listed with no folder rather than pointing at
+  // one that is not there.
+  const collectionIds = new Map();
+  srcCollections.forEach((c, i) => collectionIds.set(c._id, `c${i + 1}`));
+  const collections = srcCollections.map((c) => {
+    const entry = { id: collectionIds.get(c._id), name: c.name || "" };
+    const parent = collectionIds.get(c._parentId ?? null);
+    if (parent) entry.parentId = parent;
+    if (c._description) entry.description = c._description;
+    return entry;
+  });
+  const folderOf = (f) => collectionIds.get(f._collectionId ?? null);
+
+  const freeMarkers = src.markers.filter((m) => !m._sightPath && !m._pendingDelete);
   const markers = freeMarkers.map((m, i) => {
     const ll = m.getLngLat();
     const markerData = {
@@ -22,10 +69,13 @@ export function collectFeatures(markersRef, pathsRef, serializeSnappedSegments, 
       pos: [ll.lat, ll.lng],
     };
     if (m._description) markerData.description = m._description;
+    const folder = folderOf(m);
+    if (folder) markerData.collectionId = folder;
     return markerData;
   });
 
-  const paths = pathsRef.current.map((p, i) => {
+  const livePaths = src.paths.filter((p) => p.isFinished !== false && !p._pendingDelete);
+  const paths = livePaths.map((p, i) => {
     const pathData = {
       id: `p${i + 1}`,
       coords: p.vertices.map((v) => ({ long: v.lngLat[0], lat: v.lngLat[1], ...(v.force ? { force: true } : {}) })),
@@ -48,10 +98,13 @@ export function collectFeatures(markersRef, pathsRef, serializeSnappedSegments, 
         return am;
       });
     }
+    const folder = folderOf(p);
+    if (folder) pathData.collectionId = folder;
     return pathData;
   });
 
   const out = { markers, paths };
+  if (collections.length) out.collections = collections;
   if (camera) out.camera = camera;
   return out;
 }
@@ -124,10 +177,31 @@ export function collectPath(path, serializeSnappedSegments, camera) {
  * @returns {{markerCount: number, pathCount: number, skipped: number}}
  */
 export function materializeFeatures(data, deps) {
-  const { createMarker, updateMarkerLabel } = deps;
+  const { createMarker, updateMarkerLabel, createCollection } = deps;
   let markerCount = 0;
   let pathCount = 0;
   let skipped = 0;
+
+  // The folder tree, when the payload carries one. Each file id becomes a
+  // fresh local collection, so two imports of the same file do not collide;
+  // a parent that is missing or is the folder itself is simply not applied,
+  // which leaves that folder at the payload's top level - the same rule
+  // hydrateSavedFeatures follows for a hand-edited blob.
+  const localIds = new Map();
+  const entries = (data.collections || []).filter((c) => c && c.id != null);
+  if (createCollection) {
+    entries.forEach((c) => {
+      const made = createCollection({ name: c.name || "", description: c.description });
+      if (made) localIds.set(c.id, made);
+    });
+    entries.forEach((c) => {
+      if (!c.parentId || c.parentId === c.id) return;
+      const self = localIds.get(c.id);
+      const parent = localIds.get(c.parentId);
+      if (self && parent) self._parentId = parent._id;
+    });
+  }
+  const fileFolder = (entry) => localIds.get(entry?.collectionId)?._id ?? null;
 
   (data.markers || []).forEach((entry) => {
     if (!isValidCoord(entry.pos?.[0], entry.pos?.[1])) {
@@ -140,16 +214,21 @@ export function materializeFeatures(data, deps) {
       updateMarkerLabel(m);
     }
     if (entry.description) m._description = entry.description;
+    const folder = fileFolder(entry);
+    if (folder) m._collectionId = folder;
     markerCount++;
   });
 
   (data.paths || []).forEach((entry) => {
     const ok = materializePathFromShape(entry, deps);
-    if (ok) pathCount++;
-    else skipped++;
+    if (ok) {
+      pathCount++;
+      const folder = fileFolder(entry);
+      if (folder) ok._collectionId = folder;
+    } else skipped++;
   });
 
-  return { markerCount, pathCount, skipped };
+  return { markerCount, pathCount, skipped, collections: [...localIds.values()] };
 }
 
 /**
@@ -157,7 +236,7 @@ export function materializeFeatures(data, deps) {
  * or a URL-decoded entry whose snappedSegments are already in runtime form).
  * @param {Object} entry
  * @param {Object} deps - same shape as materializeFeatures deps
- * @returns {boolean} true on success, false if skipped (too few valid coords)
+ * @returns {Object|false} the path itself on success, false if skipped (too few valid coords)
  */
 export function materializePathFromShape(entry, deps) {
   const { createMarker, pathHelpersRef, updateMarkerLabel, deserializeSnappedSegments, pathsRef } = deps;
@@ -249,7 +328,9 @@ export function materializePathFromShape(entry, deps) {
     v.marker.setDraggable(false);
   });
   if (path.sights) path.sights.forEach((m) => m.setDraggable(false));
-  return true;
+  // The path itself, not just "it worked": the caller files it into its folder,
+  // and an object is as truthy as the boolean this used to hand back.
+  return path;
 }
 
 /**
@@ -263,6 +344,13 @@ export function toRonto(content) {
     markers: Array.isArray(obj.markers) ? obj.markers : [],
     paths: Array.isArray(obj.paths) ? obj.paths : [],
   };
+  // The folder tree, when the file carries one. Only entries with an id are
+  // kept: a collectionId can point at nothing else, and a nameless folder is
+  // still a folder.
+  if (Array.isArray(obj.collections)) {
+    const collections = obj.collections.filter((c) => c && c.id != null);
+    if (collections.length) out.collections = collections;
+  }
   if (isValidCamera(obj.camera)) out.camera = normalizeCamera(obj.camera);
   return out;
 }
@@ -357,13 +445,20 @@ function isValidCoord(lat, lng) {
 export function scopeData(data, scope) {
   if (!scope || scope.type === "all") return data;
   const camera = data?.camera;
+  // A collection arrives already narrowed - the collector was handed that
+  // subtree and nothing else - and its `collections` must survive, which
+  // rebuilding the object literal here would drop.
+  if (scope.type === "collection") return data;
   if (scope.type === "marker" && scope.marker) {
     return { markers: [scope.marker], paths: [], ...(camera ? { camera } : {}) };
   }
   if (scope.type === "path" && scope.path) {
     return { markers: [], paths: [scope.path], ...(camera ? { camera } : {}) };
   }
-  return data;
+  // Deliberately NOT "return data": a scope nobody wrote a branch for used to
+  // fall through to exporting the WHOLE map, which is the one mistake here
+  // that cannot be seen in the result.
+  throw new Error(`Export scope not supported: ${scope.type}`);
 }
 
 /**

@@ -115,12 +115,33 @@ export function fromRonto(data, scope) {
   const scoped = scopeData(data, scope);
   const features = [];
 
+  // GeoJSON cannot nest, so a feature's folder travels as a path string -
+  // "Trip/Day 1" - which other tools ignore harmlessly and a human can read.
+  // It is written per feature rather than once, there being nowhere else to
+  // put it.
+  const folderPaths = new Map();
+  {
+    const byId = new Map((scoped.collections || []).map((c) => [c.id, c]));
+    const pathOf = (id, seen = new Set()) => {
+      const c = byId.get(id);
+      if (!c || seen.has(id)) return "";
+      seen.add(id);
+      const name = c.name || "Collection";
+      const parent = c.parentId ? pathOf(c.parentId, seen) : "";
+      return parent ? `${parent}/${name}` : name;
+    };
+    byId.forEach((_c, id) => folderPaths.set(id, pathOf(id)));
+  }
+  const folderOf = (f) => (f.collectionId ? folderPaths.get(f.collectionId) : null);
+
   for (const m of scoped.markers || []) {
     const properties = {
       name: m.name || "",
       type: "marker",
     };
     if (m.description) properties.description = m.description;
+    const folder = folderOf(m);
+    if (folder) properties.folder = folder;
     features.push({
       type: "Feature",
       geometry: {
@@ -145,6 +166,8 @@ export function fromRonto(data, scope) {
     if (p.routeDistance != null) props.routeDistance = p.routeDistance;
     if (p.routeDuration != null) props.routeDuration = p.routeDuration;
     if (p.description) props.description = p.description;
+    const pFolder = folderOf(p);
+    if (pFolder) props.folder = pFolder;
     const pExtras = buildPathExtras(p);
     if (pExtras) props.rontomap = pExtras;
 

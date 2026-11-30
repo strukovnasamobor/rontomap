@@ -2,6 +2,9 @@
  * @typedef {Object} RontoFeatureCollection
  * @property {RontoMarker[]} markers
  * @property {RontoPath[]} paths
+ * @property {RontoCollection[]} [collections] - the folder tree the payload
+ *   carries, when it carries one. Ids are minted per payload (c1, c2...) and a
+ *   feature's collectionId can only point inside the same payload.
  * @property {RontoCamera} [camera]
  */
 
@@ -19,7 +22,9 @@
  * @property {string} name
  * @property {[number, number]} pos - [lat, lng]
  * @property {string} [description]
- * @property {string} [collectionId] - persistence only; never emitted by collectFeatures
+ * @property {string} [collectionId] - the folder this marker is filed in, as a
+ *   minted id from the same payload's collections. Absent means the payload's
+ *   top level.
  */
 
 /**
@@ -39,7 +44,8 @@
  * @property {"car"|"bike"|"foot"} [pathRecordingMode] - the mode a track was recorded in. A
  *   label for the icon and info line only, never routed geometry — unlike roadSnap.
  *   Persistence only; never emitted by collectFeatures
- * @property {string} [collectionId] - persistence only; never emitted by collectFeatures
+ * @property {string} [collectionId] - the folder this path is filed in, as a minted
+ *   id from the same payload's collections. Absent means the payload's top level.
  */
 
 /**
@@ -85,8 +91,8 @@
  *
  * @typedef {Object} RontoCollection
  * @property {string} id
- * @property {string} [parentId] - the containing collection; absent means root.
- *   Persistence only, like collectionId - collections are not interchanged.
+ * @property {string} [parentId] - the containing collection; absent means the
+ *   payload's (or the blob's) top level.
  * @property {string} [name]
  * @property {boolean} [hidden]
  * @property {string} [description]
@@ -96,10 +102,15 @@
 /**
  * The saved-features localStorage blob (key: rontomap_saved_features).
  *
- * Deliberately NOT the same shape as RontoFeatureCollection: collections are
- * not part of the import/export interchange. GPX, GeoJSON and FIT have no
- * folder concept, scopeData rebuilds fresh object literals that would drop the
- * field, and exportFeatures rejects a document with no markers and no paths.
+ * Close to RontoFeatureCollection, now that folders ARE interchanged, but not
+ * the same: the blob keeps what only this app can use - traces, hidden flags,
+ * recording modes, real feature ids - while a payload re-mints its ids and
+ * leaves those out.
+ *
+ * Folders travel in RontoJSON alone. GPX 1.1 and FIT have no folder concept at
+ * all, GeoJSON cannot nest (it records each feature's folder path as a
+ * property instead), and KML could use <Folder> but its writer emits a flat
+ * document - so a collection may only be exported as RontoJSON or GeoJSON.
  *
  * @typedef {Object} RontoSavedBlob
  * @property {RontoMarker[]} markers
@@ -113,7 +124,9 @@
 
 /**
  * @typedef {Object} ExportScope
- * @property {"all"|"marker"|"path"} type
+ * @property {"all"|"marker"|"path"|"collection"} type - "collection" arrives
+ *   already narrowed by the collector; scopeData passes it through, and throws
+ *   on a type it does not know rather than quietly exporting everything
  * @property {RontoMarker} [marker] - when type is "marker"
  * @property {RontoPath} [path] - when type is "path"
  */

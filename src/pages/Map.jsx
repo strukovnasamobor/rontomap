@@ -69,7 +69,7 @@ import { Keyboard } from "@capacitor/keyboard";
 import polyline from "@mapbox/polyline";
 import { db } from "../../firebase";
 import { collection, addDoc, doc, getDoc, getDocFromCache, getDocFromServer, serverTimestamp } from "firebase/firestore";
-import { collectFeatures, collectMarker, collectPath, materializeFeatures, materializePathFromShape } from "../services/io/converters/rontoJson";
+import { collectFeatures, collectScoped, collectMarker, collectPath, materializeFeatures, materializePathFromShape } from "../services/io/converters/rontoJson";
 import { importFeatures, importFromContent, exportFeatures } from "../services/io";
 
 // Offline, getDoc() first waits for a backend that cannot answer - up to
@@ -985,12 +985,11 @@ export default function Map() {
   const offlineFiltered =
     !featListFilter.baseMap || !featListFilter.regions || !featListFilter.hiddenRegions;
   const featListFiltered = featuresFiltered || offlineFiltered;
-  // Picking existing features to file into a collection: { target } - the
-  // collection the Add chooser was opened in - for as long as the mode is on.
-  // The list behaves as it always does, folders and all; what changes is that
-  // a row's click TICKS it, the rows carry a tick instead of their usual
-  // actions, and Save moves everything ticked into the target.
-  const [selectMode, setSelectMode] = useState(null);
+  // Picking features to act on in bulk. The list behaves as it always does,
+  // folders and all; what changes is the action row, and that a row's actions
+  // shrink to ticking it. Where things GO is asked at Save - the folder the
+  // list is showing then - so the mode itself carries nothing but "on".
+  const [selectMode, setSelectMode] = useState(false);
   // The ticked features and collections, held as object references: they are
   // the same objects the list and the map hand around, and nothing here
   // outlives the session.
@@ -1076,6 +1075,11 @@ export default function Map() {
   // which is declared before the callbacks are defined.
   const persistSavedFeaturesRef = useRef(null);
   const hydrateSavedFeaturesRef = useRef(null);
+  // The import machinery lives below the setup effect and the link importer,
+  // both of which are installed once - so they reach it the way everything
+  // else here does.
+  const materializeDepsRef = useRef(null);
+  const createImportedCollectionRef = useRef(null);
   // applyFeatureVisibility is declared far below, but ensurePathLayer needs it:
   // path layers are added with no explicit visibility, so any layer created
   // after the scope pass has already run comes up visible - and ensurePathLayer
@@ -5387,7 +5391,7 @@ export default function Map() {
         const createMarker = createMarkerRef.current;
         const beforeM = new Set(markersRef.current);
         const beforeP = new Set(pathsRef.current);
-        const result = materializeFeatures(data, { createMarker, pathHelpersRef, updateMarkerLabel, deserializeSnappedSegments, pathsRef });
+        const result = materializeFeatures(data, { ...materializeDepsRef.current?.(), createMarker });
 
         // Apply imported camera if present; otherwise fit bounds to all features.
         const map = mapRef.current;
@@ -5414,6 +5418,7 @@ export default function Map() {
         if (result.skipped > 0) msg += ` ${result.skipped} feature${result.skipped > 1 ? "s" : ""} skipped.`;
         const diff = captureImportDiff(beforeM, beforeP);
         queueImportUndo({ ...diff, lockToggled: false, text: msg,
+          collections: result.collections || [],
           collection: diff.markers.length + diff.paths.length > 0 ? createImportCollection() : null });
       } catch (e) {
         showToast(e.message, 3000);
@@ -6480,32 +6485,48 @@ export default function Map() {
     shareOrCopy({ text: code, kind: "Embed code" });
   };
 
+  // The payload behind a multi-feature link: the same scope the export uses,
+  // written to Firestore, with the link carrying only the document id. The
+  // folder tree rides along in `collections`, so a shared folder arrives as a
+  // folder.
+  // Guarded, which it was not: offline, a rejected App Check or a document over
+  // Firestore's 1 MiB turned into an unhandled rejection with nothing said, and
+  // an empty map still wrote an empty document and handed over a link to it.
+  // `payload` overrides the scope for the selection's own Share, which has
+  // already collected what is ticked.
+  const uploadShareFeatures = async (payload) => {
+    const data = payload || collectForShare().data;
+    if (data.markers.length === 0 && data.paths.length === 0) {
+      showToast("No features to share.", 2000);
+      return null;
+    }
+    try {
+      const docRef = await addDoc(collection(db, "featuresCollections"), {
+        created: serverTimestamp(),
+        markers: data.markers,
+        paths: data.paths,
+        ...(data.collections ? { collections: data.collections } : {}),
+      });
+      const params = new URLSearchParams(buildBaseParams());
+      params.set("features_collection", docRef.id);
+      return `https://rontomap.web.app/?${params}`;
+    } catch (e) {
+      console.warn("[share] features upload failed", e);
+      showToast("Could not create the link. Check your connection.", 3000);
+      return null;
+    }
+  };
+
   const handleCopyFeatures = async () => {
-    const { markers, paths } = collectFeatures(markersRef, pathsRef, serializeSnappedSegments);
-    const docRef = await addDoc(collection(db, "featuresCollections"), {
-      created: serverTimestamp(),
-      markers,
-      paths,
-    });
-    const params = new URLSearchParams(buildBaseParams());
-    params.set("features_collection", docRef.id);
-    const url = `https://rontomap.web.app/?${params}`;
     setMapClickMenu(null);
-    shareOrCopy({ url, kind: "Link" });
+    const url = await uploadShareFeatures();
+    if (url) shareOrCopy({ url, kind: "Link" });
   };
 
   const handleCopyEmbeddedFeatures = async () => {
-    const { markers, paths } = collectFeatures(markersRef, pathsRef, serializeSnappedSegments);
-    const docRef = await addDoc(collection(db, "featuresCollections"), {
-      created: serverTimestamp(),
-      markers,
-      paths,
-    });
-    const params = new URLSearchParams(buildBaseParams());
-    params.set("features_collection", docRef.id);
-    const url = `https://rontomap.web.app/?${params}`;
     setMapClickMenu(null);
-    shareOrCopy({ text: buildEmbedCode(url), kind: "Embed code" });
+    const url = await uploadShareFeatures();
+    if (url) shareOrCopy({ text: buildEmbedCode(url), kind: "Embed code" });
   };
 
   // --- Import/Export handlers ---
@@ -6924,7 +6945,7 @@ export default function Map() {
       const createMarker = createMarkerRef.current;
       const beforeM = new Set(markersRef.current);
       const beforeP = new Set(pathsRef.current);
-      const result = materializeFeatures(data, { createMarker, pathHelpersRef, updateMarkerLabel, deserializeSnappedSegments, pathsRef });
+      const result = materializeFeatures(data, { ...materializeDeps(), createMarker });
       if (data.camera) applyImportedCamera(data.camera);
       syncLabelsNow();
       const parts = [];
@@ -6934,6 +6955,7 @@ export default function Map() {
       if (result.skipped > 0) msg += ` ${result.skipped} feature${result.skipped > 1 ? "s" : ""} skipped.`;
       const diff = captureImportDiff(beforeM, beforeP);
       queueImportUndo({ ...diff, lockToggled: false, text: msg,
+        collections: result.collections || [],
         collection: diff.markers.length + diff.paths.length > 0 ? createImportCollection() : null });
     } catch (e) {
       if (e.message === "No file selected.") return;
@@ -6941,14 +6963,47 @@ export default function Map() {
     }
   };
 
+  // What the features list's Share and Export act on: the whole map at the
+  // root, and the open folder's WHOLE SUBTREE inside one - sub-folders and
+  // their features included, since a folder means its contents. The filter is
+  // deliberately not applied: it is how the sender happens to be looking at
+  // the list, and a link that silently leaves half the data out is a trap.
+  // Picking a subset on purpose is what the selection mode is for.
+  const collectForShare = () => {
+    const id = openCollectionIdRef.current ?? null;
+    const folder = id ? collectionsRef.current.find((c) => c._id === id) : null;
+    if (!folder) {
+      return {
+        data: collectFeatures(
+          markersRef, pathsRef, serializeSnappedSegments, captureCamera(),
+          collectionsRef.current,
+        ),
+        scope: { type: "all" },
+        baseName: "rontomap",
+        subject: "features",
+      };
+    }
+    const { markers, paths } = subtreeFeatures(id);
+    return {
+      data: collectScoped(
+        { markers, paths, collections: collectionSubtree(id) },
+        serializeSnappedSegments,
+        captureCamera(),
+      ),
+      scope: { type: "collection" },
+      baseName: folder.name || "collection",
+      subject: `"${folder.name || "Collection"}"`,
+    };
+  };
+
   const handleExportAll = () => {
     setMapClickMenu(null);
-    const data = collectFeatures(markersRef, pathsRef, serializeSnappedSegments, captureCamera());
+    const { data, scope, baseName } = collectForShare();
     if (data.markers.length === 0 && data.paths.length === 0) {
       showToast("No features to export.", 2000);
       return;
     }
-    setExportAlert({ data, scope: { type: "all" }, baseName: "rontomap" });
+    setExportAlert({ data, scope, baseName });
   };
 
   const handleExportPath = () => {
@@ -6974,7 +7029,13 @@ export default function Map() {
     const { data, scope, baseName } = exportAlert;
     setExportAlert(null);
     try {
-      const savedName = await exportFeatures(data, format, scope, baseName);
+      // The name is the user's - a folder's or a feature's - and goes straight
+      // into a filename, so the characters a path is made of cannot stay in it.
+      const safeName = (baseName || "rontomap")
+        .replace(/[\\/:*?"<>|]+/g, "-")
+        .replace(/^\.+/, "")
+        .trim() || "rontomap";
+      const savedName = await exportFeatures(data, format, scope, safeName);
       if (savedName) {
         showToast(`Saved to Downloads/${savedName}`, 3000);
       }
@@ -7279,6 +7340,16 @@ export default function Map() {
     // feature pointing at a folder that no longer exists would show in neither
     // the root list nor any folder. A sub-folder counts: the create row works
     // inside a folder, so one can be made here inside the undo window.
+    // The payload's own folders go first, deepest last out of the array, so the
+    // wrapper below can find itself empty. Without this an undone import left
+    // empty folders behind and the wrapper could never be removed.
+    if (pending.collections?.length) {
+      const doomed = new Set(pending.collections);
+      collectionsRef.current = collectionsRef.current.filter((c) => !doomed.has(c));
+      setOpenCollectionId((cur) => (
+        pending.collections.some((c) => c._id === cur) ? (pending.collection?._id ?? null) : cur
+      ));
+    }
     if (pending.collection) {
       const { markers, paths } = collectionMembers(pending.collection._id);
       if (markers.length === 0
@@ -7383,7 +7454,7 @@ export default function Map() {
     return { markers: newMarkers.filter((m) => !sightSet.has(m)), paths: newPaths };
   };
 
-  const queueImportUndo = ({ markers, paths, lockToggled, text, collection }) => {
+  const queueImportUndo = ({ markers, paths, lockToggled, text, collection, collections = [] }) => {
     // Single-slot by design: a new import forfeits the previous one's Undo
     // affordance (the pending features are committed, not lost). Matches the
     // menu and file imports, and the toast only has room for one.
@@ -7397,12 +7468,21 @@ export default function Map() {
     // The cost, accepted deliberately: the payload holds the imported features
     // for as long as the toast is up, so an Undo pressed long after the import
     // still removes them - including any renaming or sights added since.
-    pendingImportRef.current = { markers, paths, lockToggled, timerId: null, token, collection };
+    pendingImportRef.current = { markers, paths, lockToggled, timerId: null, token, collection, collections };
     // The import is stored as it lands — there is nothing to confirm, only
     // something to take back. Filed in its own folder first, so the whole
     // import can be found and removed as a unit.
+    // A payload that carried its OWN folders keeps them: those are re-parented
+    // under the wrapper, and only the features the payload left unfiled are
+    // filed directly into it. Overwriting _collectionId here would flatten the
+    // tree the materializer just rebuilt.
+    if (collection) {
+      for (const c of collections) {
+        if (!c._parentId) c._parentId = collection._id;
+      }
+    }
     for (const feature of [...markers, ...paths]) {
-      if (collection) feature._collectionId = collection._id;
+      if (collection && !feature._collectionId) feature._collectionId = collection._id;
       if (!feature._id) feature._id = generateFeatureId();
     }
     // The list follows the import into its folder. The map only draws the
@@ -7516,7 +7596,7 @@ export default function Map() {
     };
 
     // Shared tail for all three branches.
-    const finishLinkImport = (beforeM, beforeP, text) => {
+    const finishLinkImport = (beforeM, beforeP, text, collections = []) => {
       // Captured BEFORE locking: lockToggled must describe whether THIS import
       // flipped the lock, so undoing a second import can't globally unlock what
       // the first one legitimately locked.
@@ -7530,6 +7610,7 @@ export default function Map() {
         ...diff,
         lockToggled: !wasLocked,
         text,
+        collections,
         collection: hasFeatures ? getLinkCollection() : null,
       });
     };
@@ -7700,13 +7781,18 @@ export default function Map() {
         whenStyleReady(() => {
           const beforeM = new Set(markersRef.current);
           const beforeP = new Set(pathsRef.current);
-          const result = materializeFeatures(data, { createMarker, pathHelpersRef, updateMarkerLabel, deserializeSnappedSegments, pathsRef });
+          // Not in an embed: there is no features list in one, so a tree would
+          // be built and never seen - and set-features wipes everything anyway.
+          const result = materializeFeatures(data, {
+            createMarker, pathHelpersRef, updateMarkerLabel, deserializeSnappedSegments, pathsRef,
+            ...(isEmbeddedRef.current ? {} : { createCollection: createImportedCollectionRef.current }),
+          });
           const parts = [];
           if (result.markerCount > 0) parts.push(`${result.markerCount} marker${result.markerCount > 1 ? "s" : ""}`);
           if (result.pathCount > 0) parts.push(`${result.pathCount} path${result.pathCount > 1 ? "s" : ""}`);
           let msg = parts.length ? `Imported ${parts.join(", ")}.` : "Imported 0 features.";
           if (result.skipped > 0) msg += ` ${result.skipped} skipped.`;
-          finishLinkImport(beforeM, beforeP, msg);
+          finishLinkImport(beforeM, beforeP, msg, result.collections || []);
           // The features are on the map now, so a page waiting on ready can
           // ask for one of them straight away.
           postEmbedReady();
@@ -7840,6 +7926,22 @@ export default function Map() {
   // menu, a link, possibly at boot before the list has ever been opened — so
   // the one obvious place to find it beats wherever the user happened to stand.
   // It also keeps the same-day "(2)" numbering meaning one thing.
+  // A folder carried by an imported payload. Named by the file, not dated: the
+  // dated one is the wrapper every import lands in, and these go inside it.
+  // Fresh local ids, so importing the same file twice makes two trees rather
+  // than merging into one.
+  const createImportedCollection = ({ name, description }) => {
+    const collection = {
+      _id: generateFeatureId(),
+      name: name || "",
+      _isCollection: true,
+      createdAt: Date.now(),
+      ...(description ? { _description: description } : {}),
+    };
+    collectionsRef.current.push(collection);
+    return collection;
+  };
+
   const createImportCollection = () => {
     const collection = {
       _id: generateFeatureId(),
@@ -7871,13 +7973,19 @@ export default function Map() {
   //   _hidden            NOT copied — a copy sits exactly on its original, so a
   //                      visible one is the only thing that makes duplicating a
   //                      hidden feature legible
+  createImportedCollectionRef.current = createImportedCollection;
+
   const materializeDeps = () => ({
     createMarker: createMarkerRef.current,
     pathHelpersRef,
     updateMarkerLabel,
     deserializeSnappedSegments,
     pathsRef,
+    // Folders are rebuilt wherever a payload carries them. Left out of the
+    // embedded paths: an embed has no features list to show a tree in.
+    createCollection: createImportedCollection,
   });
+  materializeDepsRef.current = materializeDeps;
 
   // The new objects are found by diffing the refs, the same way an import does —
   // materializeFeatures reports counts, not the features it made.
@@ -7890,11 +7998,16 @@ export default function Map() {
 
   const siblingNames = (list) => list.map((f) => f._markerName || f.name || "");
 
+  // `intoCollectionId` left out means "beside the original"; passed as null it
+  // means the ROOT, which the selection's Copy needs - hence the undefined
+  // check rather than ??.
   const duplicateMarker = (src, intoCollectionId) => {
     const { markers } = materializeAndDiff(collectMarker(src));
     const copy = markers[0];
     if (!copy) return null;
-    const collectionId = intoCollectionId ?? src._collectionId ?? null;
+    const collectionId = intoCollectionId === undefined
+      ? (src._collectionId ?? null)
+      : intoCollectionId;
     // Only a named original gets a numbered copy: inventing "Marker (2)" for an
     // unnamed one would name a feature the user never named.
     if (src._markerName) {
@@ -7923,7 +8036,9 @@ export default function Map() {
     const { paths } = materializeAndDiff(data);
     const copy = paths[0];
     if (!copy) return null;
-    const collectionId = intoCollectionId ?? src._collectionId ?? null;
+    const collectionId = intoCollectionId === undefined
+      ? (src._collectionId ?? null)
+      : intoCollectionId;
     copy.name = uniqueName(
       src.name || "Path",
       siblingNames(pathsRef.current.filter((p) => (p._collectionId ?? null) === collectionId)),
@@ -9235,45 +9350,34 @@ export default function Map() {
   //    as choosing it;
   //  - a SIGHT can be looked at the same way but never ticked: it has no
   //    collection of its own and travels with its path.
+  // While picking, a click never ticks: ticking is the Select action's job, so
+  // that choosing something is not a side effect of pointing at it.
+  //  - a FOLDER follows the ordinary list: the first click selects it, which
+  //    brings up the forward arrow saying what the next one will do, and the
+  //    second opens it. Walking into a folder is how the list reaches a
+  //    destination for Move or Copy, and it must not happen by accident on the
+  //    way past.
+  //  - a FEATURE frames itself (zoom out only, never panning), so the user can
+  //    see what they are about to tick. Nothing opens: a detail panel would
+  //    abandon the mode and the selection with it.
   const handlePickRowClick = (row) => {
-    const fast = isFastSecondClick(row.ref);
-    // A double click on a FOLDER opens it. Nothing is ticked on the way, so
-    // there is nothing to put back either: looking inside is just looking.
-    if (fast && row.type === "collection") {
+    if (row.type === "collection" && selectedFeatureListRef === row.ref) {
       openFeatureListItem(row);
       return;
     }
-    // Every other click only brings the row's own actions out - and, for
-    // anything with a place on the map, frames it. TICKING IS THE SELECT
-    // ACTION'S JOB, for a folder exactly as for a feature: choosing something
-    // should not be a side effect of pointing at it. A folder frames nothing
-    // (rowMapCoords gives it no coordinates), so for it this is only the
-    // reveal.
-    if (selectedFeatureListRef !== row.ref) {
-      selectFeatureListRow(row);
-      return;
-    }
-    // Nothing opens while picking, so a fast second click has nothing to do.
-    if (!fast && row.type !== "collection") flyToCoords(rowMapCoords(row));
+    selectFeatureListRow(row);
   };
 
+  // Two clicks, no clock: the first selects and frames the row, the second
+  // opens it - a feature's detail panel, or the folder itself. The
+  // double-click window is gone, and with it the slow second click that flew
+  // to a feature; flying is the detail panel's rocket, where it is spelled out.
   const handleRowClick = (row) => {
-    // Stamped on every click, but only ever read while the row is already
-    // selected - which is the only state in which fast-versus-slow means
-    // anything.
-    const fast = isFastSecondClick(row.ref);
     if (selectedFeatureListRef !== row.ref) {
       selectFeatureListRow(row);
       return;
     }
-    if (fast) {
-      openFeatureListItem(row);
-      return;
-    }
-    // A folder has no geometry of its own, so rowMapCoords gives nothing back
-    // and the camera holds still: the slow second click on a folder does
-    // nothing at all, which is what it should do.
-    flyToCoords(rowMapCoords(row));
+    openFeatureListItem(row);
   };
 
   // The lit state of the list's rows, held here rather than set and unset by
@@ -9296,9 +9400,14 @@ export default function Map() {
     // is not a thing on the map.
     if (selectMode) {
       addSelection.forEach((ref) => cleanups.push(glowFeature(ref, "feature-glow-blue")));
-      if (hoveredListRef && !addSelection.has(hoveredListRef)) {
-        cleanups.push(glowFeature(hoveredListRef, "feature-glow-grey"));
-      }
+      // Grey for the row being looked at - the one the pointer is on, and the
+      // one the last click framed, which is the same thing said with the
+      // camera. A ticked row is already blue, and one ref cannot be both, so
+      // the two are de-duplicated before they are lit.
+      const greys = new Set(
+        [selectedFeatureListRef, hoveredListRef].filter((r) => r && !addSelection.has(r)),
+      );
+      greys.forEach((ref) => cleanups.push(glowFeature(ref, "feature-glow-grey")));
       return () => cleanups.forEach((c) => c());
     }
     if (selectedFeatureListRef) {
@@ -9315,19 +9424,15 @@ export default function Map() {
   // hovered or selected sight instead of the whole path; the sights of an open
   // path are already movable.
   const handleSightRowClick = (sight) => {
-    const fast = isFastSecondClick(sight);
+    // As a list row: the first click selects and frames it, the second opens
+    // it. No timing here either.
     if (sightActionsOpen !== sight) {
       setSightActionsOpen(sight);
       const ll = sight.getLngLat();
       zoomOutToFitCoords([[ll.lng, ll.lat]]);
       return;
     }
-    if (fast) {
-      openSightRow(sight);
-      return;
-    }
-    const ll = sight.getLngLat();
-    flyToCoords([[ll.lng, ll.lat]]);
+    openSightRow(sight);
   };
 
   // Shared by the row click and the row's own Open action.
@@ -9590,17 +9695,13 @@ export default function Map() {
   };
 
   // Can this be ticked at all? Said once, because three routes ask: a row's
-  // click and its Select action, a click on the feature out on the map, and
-  // Select all. A sight has no collection of its own; anything already filed in
-  // the target has nowhere to go; and the target cannot be put inside itself.
+  // Select action, a click on the feature out on the map, and Select all.
+  // Everything can, bar a SIGHT: it has no collection of its own and travels
+  // with its path, so there is nothing a bulk action could do to it alone.
   const canTickForAdd = (ref) => {
     if (!ref || !selectModeRef.current) return false;
     if (!ref._isCollection && ref._sightPath) return false;
-    const target = selectModeRef.current.target ?? null;
-    if (ref._isCollection) {
-      return (ref._parentId ?? null) !== target && ref._id !== target;
-    }
-    return (ref._collectionId ?? null) !== target;
+    return true;
   };
 
   const toggleAddSelection = (ref) => {
@@ -9624,10 +9725,17 @@ export default function Map() {
   };
   toggleAddSelectionRef.current = toggleAddSelection;
 
-  // Standing in the folder being filled: nothing listed there can be ticked, so
-  // the two all-buttons have nothing to act on.
-  const inPickTarget = !!selectMode
-    && (openCollectionId ?? null) === (selectMode.target ?? null);
+  // Whether the rows ON SCREEN are all ticked - "all" being what is in front
+  // of the user, the list going a folder at a time. Sights do not count: they
+  // cannot be ticked at all. An empty list is not "all ticked".
+  // canTickForAdd's rule, said against the STATE rather than selectModeRef:
+  // the ref catches up in an effect, so on the first render of the mode it
+  // would still read "not picking" and call every row untickable.
+  const listedTickable = selectMode
+    ? featuresListItems.filter((item) => item.ref._isCollection || !item.ref._sightPath)
+    : [];
+  const allListedTicked = listedTickable.length > 0
+    && listedTickable.every((item) => addSelection.has(item.ref));
 
   // What actually moves on Save: a thing inside a ticked folder travels with
   // that folder, so moving it on its own would flatten the subtree.
@@ -9638,39 +9746,22 @@ export default function Map() {
     );
   })();
 
-  // What the ticked things will be filed into, said the way the tooltips and
-  // the toast say it.
-  const selectTargetName = (() => {
-    const id = selectMode?.target ?? null;
-    if (!id) return "the root";
-    const c = collectionsRef.current.find((x) => x._id === id);
-    return c ? `"${c.name || "Collection"}"` : "the root";
-  })();
-
-  const startSelectFeatures = () => {
-    // The folder on screen is what the ticked features will be filed into, so
-    // it is remembered now rather than read again at Save: the list is then
-    // free to be walked anywhere to find them.
-    setSelectMode({ target: openCollectionIdRef.current ?? null });
-    setAddSelection(new Set());
+  // The list stays exactly where it is: the mode is about the rows in front of
+  // the user. `seed` is the row a long press started on, which is ticked at
+  // once - that press is the whole gesture, and a mode that opened with
+  // nothing chosen would make the user press twice.
+  const startSelectFeatures = (seed) => {
+    setSelectMode(true);
+    setAddSelection(seed ? new Set([seed]) : new Set());
     setSelectedFeatureListRef(null);
     setHoveredListRef(null);
-    // The list stays where it is: the user asked to add to THIS folder, and
-    // being moved somewhere else to do it is disorienting. What is already
-    // filed here cannot be ticked (see tickable below), so on a folder that
-    // already holds things the first screen has nothing to offer - the back
-    // arrow and the breadcrumb are the way to the rest.
   };
 
   const leaveSelectFeatures = () => {
-    // Back to the folder that was being filled. The mode began by jumping to
-    // the root to find things, so without this the user is left wherever the
-    // hunt ended rather than where they started.
-    const target = selectModeRef.current?.target ?? null;
-    setSelectMode(null);
+    // The list stays put: there is no folder the mode came from any more.
+    setSelectMode(false);
     setAddSelection(new Set());
     setCancelSelectAlert(false);
-    setOpenCollectionId(target);
   };
 
   // Close, and an empty-map click, both ask - but only when there is something
@@ -9699,14 +9790,77 @@ export default function Map() {
     });
   };
 
+  // A press held on a row - mouse or finger alike - turns selection mode on
+  // with that row ticked. 500 ms is the window ActionIconButton's own long
+  // press already uses for its tooltip, so the two gestures feel the same.
+  // The press IS the whole gesture: the click it ends with must not also frame
+  // or open the row, which is what the capture handler below is for.
+  const ROW_PRESS_MS = 500;
+  const rowPressRef = useRef({ timerId: null, x: 0, y: 0, fired: false });
+
+  const cancelRowPress = () => {
+    const st = rowPressRef.current;
+    if (st.timerId) clearTimeout(st.timerId);
+    st.timerId = null;
+  };
+
+  const rowLongPressProps = (ref) => ({
+    onPointerDown: (e) => {
+      noteRowPointer(e);
+      cancelRowPress();
+      // A press on one of the row's own buttons belongs to the button, which
+      // shows its tooltip on exactly this gesture.
+      if (e.target?.closest?.("button")) return;
+      // Nothing to turn on: already picking, or a sight, which cannot be
+      // ticked at all - it has no collection of its own.
+      if (selectModeRef.current) return;
+      if (!ref || (!ref._isCollection && ref._sightPath)) return;
+      const st = rowPressRef.current;
+      st.x = e.clientX;
+      st.y = e.clientY;
+      st.fired = false;
+      st.timerId = setTimeout(() => {
+        st.timerId = null;
+        st.fired = true;
+        startSelectFeatures(ref);
+      }, ROW_PRESS_MS);
+    },
+    // A scroll is not a press.
+    onPointerMove: (e) => {
+      const st = rowPressRef.current;
+      if (!st.timerId) return;
+      if (Math.abs(e.clientX - st.x) > 6 || Math.abs(e.clientY - st.y) > 6) cancelRowPress();
+    },
+    onPointerUp: cancelRowPress,
+    onPointerCancel: cancelRowPress,
+    onClickCapture: (e) => {
+      if (!rowPressRef.current.fired) return;
+      rowPressRef.current.fired = false;
+      e.stopPropagation();
+      e.preventDefault();
+    },
+  });
+
   // Save: everything ticked is FILED into the folder the picking began in. A
   // feature lives in exactly one collection, so this is a move - it leaves
   // wherever it was. A collection moves with its whole subtree, which is why a
   // folder cannot be dropped into itself or into one of its own descendants:
   // that would cut the subtree out of the tree, and the only honest thing to do
   // with such a pick is to leave it where it is.
+  // The folder the list is showing: the destination for Move and Copy, read
+  // now rather than when the mode started, so the user walks to it and then
+  // acts. Named for the choosers and the toasts.
+  const saveTarget = () => {
+    const id = openCollectionIdRef.current ?? null;
+    const folder = id ? collectionsRef.current.find((c) => c._id === id) : null;
+    return {
+      id: folder ? folder._id : null,
+      name: folder ? `"${folder.name || "Collection"}"` : "the root",
+    };
+  };
+
   const handleSaveSelection = () => {
-    const target = selectMode?.target ?? null;
+    const { id: target, name: targetName } = saveTarget();
     // Only the topmost picks: a folder carries its contents, so moving those
     // contents as well would take them out of it and flatten the subtree.
     const picked = topLevelPicks;
@@ -9743,7 +9897,146 @@ export default function Map() {
     const tail = refused
       ? ` ${refused} could not be added to ${refused === 1 ? "itself" : "themselves"}.`
       : "";
-    showToast(`${moved} added to ${selectTargetName}.${tail}`, 3000);
+    showToast(`${moved} moved to ${targetName}.${tail}`, 3000);
+  };
+
+  // Copy, rather than move: the originals stay where they are. A ticked folder
+  // is copied whole - duplicateCollection walks its subtree - and its copy is
+  // then re-parented and re-named for the destination, which the duplicator
+  // cannot know about. One create-undo covers the lot, as a duplicated folder
+  // already does.
+  const handleCopySelection = () => {
+    const { id: target, name: targetName } = saveTarget();
+    const picks = topLevelPicks;
+    const created = { collections: [], markers: [], paths: [] };
+    let copied = 0;
+    for (const r of picks) {
+      if (r._isCollection) {
+        const out = duplicateCollection(r);
+        const root = out.collections[0];
+        if (!root) continue;
+        if (target) root._parentId = target;
+        else delete root._parentId;
+        root.name = uniqueName(
+          r.name || "Collection",
+          childCollections(target ?? null)
+            .filter((c) => c !== root)
+            .map((c) => c.name || ""),
+        );
+        created.collections.push(...out.collections);
+        created.markers.push(...out.markers);
+        created.paths.push(...out.paths);
+        copied += 1;
+        continue;
+      }
+      // A sight cannot be ticked (canTickForAdd), so only free markers and
+      // paths reach here.
+      const copy = r.vertices
+        ? duplicatePath(r, target ?? null)
+        : duplicateMarker(r, target ?? null);
+      if (!copy) continue;
+      if (r.vertices) created.paths.push(copy);
+      else created.markers.push(copy);
+      copied += 1;
+    }
+    leaveSelectFeatures();
+    persistSavedFeatures();
+    bumpFeaturesVersion();
+    applyFeatureVisibility();
+    if (copied === 0) {
+      showToast("Nothing to copy.", 3000);
+      return;
+    }
+    queueCreateUndo({
+      ...created,
+      text: `${copied} copied to ${targetName}.`,
+      restore: null,
+    });
+  };
+
+  // What the selection's Share and Export carry: every ticked feature, plus
+  // every ticked folder's WHOLE subtree and the folders themselves. The
+  // topmost-pick rule de-duplicates, a folder's contents being ticked with it.
+  const collectSelection = () => {
+    const picks = topLevelPicks;
+    const folders = [];
+    const markers = [];
+    const paths = [];
+    const seen = new Set();
+    const take = (f) => {
+      if (seen.has(f)) return;
+      seen.add(f);
+      (f.vertices ? paths : markers).push(f);
+    };
+    for (const r of picks) {
+      if (r._isCollection) {
+        collectionSubtree(r._id).forEach((c) => { if (!seen.has(c)) { seen.add(c); folders.push(c); } });
+        const found = subtreeFeatures(r._id);
+        [...found.markers, ...found.paths].forEach(take);
+      } else take(r);
+    }
+    const one = picks.length === 1 ? picks[0] : null;
+    return {
+      data: collectScoped(
+        { markers, paths, collections: folders },
+        serializeSnappedSegments,
+        captureCamera(),
+      ),
+      // Only a payload that carries folders is held to the two formats that can
+      // say what a folder is.
+      scope: folders.length ? { type: "collection" } : { type: "all" },
+      baseName: (one && (one.name || one._markerName)) || "selection",
+    };
+  };
+
+  const handleShareSelectionLink = async () => {
+    const { data } = collectSelection();
+    const url = await uploadShareFeatures(data);
+    if (url) shareOrCopy({ url, kind: "Link" });
+  };
+
+  const handleShareSelectionEmbed = async () => {
+    const { data } = collectSelection();
+    const url = await uploadShareFeatures(data);
+    if (url) shareOrCopy({ text: buildEmbedCode(url), kind: "Embed code" });
+  };
+
+  const handleExportSelection = () => {
+    const { data, scope, baseName } = collectSelection();
+    if (data.markers.length === 0 && data.paths.length === 0) {
+      showToast("No features to export.", 2000);
+      return;
+    }
+    setExportAlert({ data, scope, baseName });
+  };
+
+  // Save asks WHAT to do, and says WHERE while asking: the folder the list is
+  // showing right now, so the way to choose a destination is to walk there
+  // first. Delete and Discard are the ways out that keep nothing.
+  const openSaveSelectionChooser = () => {
+    const { name } = saveTarget();
+    setChooser({
+      title: "Save selection",
+      options: [
+        { text: `Move selection to ${name}`, run: handleSaveSelection },
+        { text: `Copy selection to ${name}`, run: handleCopySelection },
+        // No Delete here: this chooser is about FILING what is ticked, and a
+        // destructive action does not belong in it. Deleting is the row's own
+        // action, one thing at a time.
+        { text: "Discard selection", run: leaveSelectFeatures },
+      ],
+    });
+  };
+
+  const openShareSelectionChooser = () => {
+    setChooser({
+      title: "Share selection",
+      options: [
+        { text: "Copy link to selection", run: handleShareSelectionLink },
+        { text: "Copy embed code for selection", run: handleShareSelectionEmbed },
+        { text: "Export selection to file", run: handleExportSelection },
+      ],
+    });
   };
 
   // A newly added marker or path joins whichever collection the features list
@@ -12987,7 +13280,7 @@ export default function Map() {
         cssClass={alertClass()}
         onDidDismiss={() => setCancelSelectAlert(false)}
         header="Cancel selecting"
-        message={`${addSelection.size} selected feature${addSelection.size === 1 ? "" : "s"} ${addSelection.size === 1 ? "is" : "are"} not added to ${selectTargetName}. Nothing is moved.`}
+        message={`${addSelection.size} selected feature${addSelection.size === 1 ? "" : "s"} ${addSelection.size === 1 ? "is" : "are"} forgotten. Nothing is moved, copied or deleted.`}
         buttons={[
           { text: "Discard selection", role: "destructive", handler: leaveSelectFeatures },
           { text: "Close", role: "cancel" },
@@ -13178,8 +13471,14 @@ export default function Map() {
         buttons={[
           { text: "RontoJSON", handler: () => confirmExport("rontoJson") },
           { text: "GeoJSON", handler: () => confirmExport("geoJson") },
-          { text: "GPX", handler: () => confirmExport("gpx") },
-          { text: "KML", handler: () => confirmExport("kml") },
+          // A folder can only be said in these two: GPX 1.1 and FIT have no
+          // folder concept at all, and KML's writer emits a flat document
+          // though <Folder> exists. RontoJSON keeps the tree; GeoJSON records
+          // each feature's folder path as a property.
+          ...(exportAlert?.scope?.type === "collection" ? [] : [
+            { text: "GPX", handler: () => confirmExport("gpx") },
+            { text: "KML", handler: () => confirmExport("kml") },
+          ]),
           ...(exportAlert?.scope?.type === "path"
             ? [{ text: "FIT", handler: () => confirmExport("fit") }]
             : []),
@@ -13458,11 +13757,12 @@ export default function Map() {
                 // no Share, no Offline - save what is ticked, find more of it,
                 // or give up.
                 <>
+                  {/* Save: where the ticked things GO is asked here, not when
+                      the mode started, so the list can be walked to the
+                      destination first. The chooser names it. */}
                   <ActionIconButton
-                    label={topLevelPicks.length === 0
-                      ? "Nothing selected"
-                      : `Add ${topLevelPicks.length} to ${selectTargetName}`}
-                    onClick={() => { if (topLevelPicks.length) handleSaveSelection(); }}
+                    label={topLevelPicks.length === 0 ? "Nothing selected" : "Save"}
+                    onClick={() => { if (topLevelPicks.length) openSaveSelectionChooser(); }}
                     className={`action-icon-btn${topLevelPicks.length ? "" : " panel-filter-off"}`}
                   >
                     <IonIcon icon={saveOutline} />
@@ -13475,31 +13775,23 @@ export default function Map() {
                     <IonIcon icon={textOutline} />
                     {sortField === "name" && <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
                   </ActionIconButton>
-                  {/* Two buttons, each icon saying what pressing it does: a
-                      ticked box to tick the rows on screen ("all" being what is
-                      in front of you, the list going a folder at a time), an
-                      empty one to clear the WHOLE selection wherever it was
-                      made, which is the way to start over.
-                      Both are dead in the folder being FILLED: everything there
-                      is already home and cannot be ticked, so neither button has
-                      anything to say until the user steps out. Faded rather than
-                      disabled, so the tooltip still explains them. */}
+                  {/* The offline slot becomes the selection's own Share. */}
                   <ActionIconButton
-                    label="Select all"
-                    onClick={() => { if (!inPickTarget) selectAllListed(); }}
-                    className={`action-icon-btn${inPickTarget ? " panel-filter-off" : ""}`}
+                    label={topLevelPicks.length === 0 ? "Nothing selected" : "Share selected features"}
+                    onClick={() => { if (topLevelPicks.length) openShareSelectionChooser(); }}
+                    className={`action-icon-btn${topLevelPicks.length ? "" : " panel-filter-off"}`}
                   >
-                    <IonIcon icon={checkboxOutline} />
+                    <IonIcon icon={shareSocialOutline} />
                   </ActionIconButton>
+                  {/* One button for both, reading the rows ON SCREEN: an empty
+                      box while something there is still unticked, a ticked one
+                      once they all are - and then it clears the lot. The same
+                      slot that turns the mode on in the ordinary row. */}
                   <ActionIconButton
-                    label="Deselect all"
-                    onClick={() => {
-                      if (inPickTarget || !addSelection.size) return;
-                      setAddSelection(new Set());
-                    }}
-                    className={`action-icon-btn${addSelection.size && !inPickTarget ? "" : " panel-filter-off"}`}
+                    label={allListedTicked ? "Deselect all" : "Select all"}
+                    onClick={() => { if (allListedTicked) setAddSelection(new Set()); else selectAllListed(); }}
                   >
-                    <IonIcon icon={squareOutline} />
+                    <IonIcon icon={allListedTicked ? checkboxOutline : squareOutline} />
                   </ActionIconButton>
                   <ActionIconButton
                     label={featuresFiltered ? "Filter (on)" : "Filter"}
@@ -13535,10 +13827,6 @@ export default function Map() {
                     { text: "New path", run: () => handleCreatePath({ noAutoVertex: true }) },
                     { text: "Record path", run: handleRecordPath },
                     { text: "Import features", run: handleImportFeatures },
-                    // Filing what already exists, rather than making something
-                    // new - so it sits with the other ways to fill a folder,
-                    // and last before New collection.
-                    { text: "Select features to add", run: startSelectFeatures },
                     { text: "New collection", run: handleCreateCollection },
                   ],
                 })}
@@ -13553,21 +13841,18 @@ export default function Map() {
                 <IonIcon icon={textOutline} />
                 {sortField === "name" && <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
-              <ActionIconButton
-                label="Share features"
-                onClick={() => setChooser({
-                  title: "Share features",
-                  options: [
-                    { text: "Copy link to features", run: handleCopyFeatures },
-                    { text: "Copy embed code for features", run: handleCopyEmbeddedFeatures },
-                    { text: "Export features to file", run: handleExportAll },
-                  ],
-                })}
-              >
-                <IonIcon icon={shareSocialOutline} />
-              </ActionIconButton>
+              {/* Offline moves left, and the share slot becomes the way INTO
+                  selection mode - a ticked box, the mark of the thing it leads
+                  to rather than a box reporting its own state (nothing is
+                  ticked yet; there is no selection to report). Sharing and
+                  exporting live there now: tick what should travel (the same
+                  slot then selects everything) and the selection's own Share
+                  carries it. */}
               <ActionIconButton label="Offline map" onClick={handleOpenOfflineMaps}>
                 <IonIcon icon={globeOutline} />
+              </ActionIconButton>
+              <ActionIconButton label="Select features" onClick={() => startSelectFeatures()}>
+                <IonIcon icon={checkboxOutline} />
               </ActionIconButton>
               {/* The four show/hide toggles that used to sit here are one
                   Filter now, and it sits last before the way out - the same
@@ -13627,16 +13912,16 @@ export default function Map() {
                     addSelection.has(row.ref)
                     || (isSight && addSelection.has(row.ref._sightPath))
                   );
-                  // Nothing already filed in the target can be ticked - there is
-                  // nowhere for it to go - and neither can the target itself,
-                  // which Save would refuse anyway. canTickForAdd says the same
-                  // thing for the map and for Select all.
-                  const pickTarget = selectMode?.target ?? null;
-                  const alreadyHome = isCollection
-                    ? (row.ref._parentId ?? null) === pickTarget || row.ref._id === pickTarget
-                    : (row.ref._collectionId ?? null) === pickTarget;
-                  const tickable = !!selectMode && !isSight && !alreadyHome;
+                  // Everything is tickable while picking, bar a sight - it has no
+                  // collection of its own. canTickForAdd says the same thing
+                  // for the map and for Select all.
+                  const tickable = !!selectMode && !isSight;
                   const rowBlue = selectMode ? ticked : selected;
+                  // While picking, the first click frames the row rather than
+                  // choosing it, and that has to show: grey, the colour the
+                  // pointer gives, as against the blue of TICKED. Ticked wins -
+                  // a row is either chosen or merely being looked at.
+                  const rowGrey = !!selectMode && selected && !ticked;
                   // On a mouse the pointer is enough to show what can be done
                   // with a row; selecting it is for keeping them there. The
                   // blue tint and the blue glow stay with `selected` alone, so
@@ -13655,12 +13940,16 @@ export default function Map() {
                     || (isSight && !!row.ref._sightPath?._hidden);
                   return (
                     <div
-                      className={`panel-list-item${rowBlue ? " panel-list-item-selected" : ""}${rowHidden ? " panel-list-item-hidden" : ""}`}
+                      className={`panel-list-item${rowBlue ? " panel-list-item-selected" : ""}${rowGrey ? " panel-list-item-active" : ""}${rowHidden ? " panel-list-item-hidden" : ""}`}
                       // Indented under its path, as in the path's own panel.
                       style={isSight ? { paddingLeft: 28 } : undefined}
                       onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoveredListRef(row.ref); }}
                       onPointerLeave={(e) => { if (e.pointerType === "mouse") setHoveredListRef((cur) => (cur === row.ref ? null : cur)); }}
-                      onPointerDown={noteRowPointer}
+                      // The long press is the other way into selection mode,
+                      // alongside the action row's checkbox - and the only one
+                      // that needs no trip to the toolbar. It brings
+                      // onPointerDown with it, noteRowPointer included.
+                      {...rowLongPressProps(row.ref)}
                       onContextMenu={(e) => e.preventDefault()}
                       onClick={() => {
                         if (selectMode) { handlePickRowClick(row); return; }
@@ -13692,48 +13981,35 @@ export default function Map() {
                       {!!row.ref._hidden && !showActions && (
                         <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
                       )}
-                      {showActions && selectMode && (
+                      {selectMode && (
                         <>
-                          {/* Only two things to do here: tick what this row is,
-                              or go into a folder to find more. Everything else
-                              a row offers would act on a feature the user is in
-                              the middle of filing.
-                              The box SHOWS the state - ticked or empty - while
-                              the label says what pressing it does. */}
+                          {/* Going into a folder to find more: shown once the
+                              row is pointed at or selected, and placed to the
+                              LEFT of the tick so the tick never moves - it is
+                              the one button that is always in the same place.
+                              It is also what the row's second click does, said
+                              out loud, which on touch is otherwise an unmarked
+                              second tap. */}
+                          {isCollection && (selected || row.ref === hoveredListRef) && (
+                            <ActionIconButton
+                              label="Open collection"
+                              onClick={(e) => { e.stopPropagation(); openFeatureListItem(row); }}
+                            >
+                              <IonIcon icon={arrowForwardOutline} />
+                            </ActionIconButton>
+                          )}
+                          {/* The tick is ALWAYS there while picking: it is what
+                              the mode is for, and a choice that has to be
+                              hunted for by hovering is a choice the user cannot
+                              see the state of. The box SHOWS that state -
+                              ticked or empty - while the label says what
+                              pressing it does. */}
                           {tickable && (
                             <ActionIconButton
                               label={ticked ? `Deselect ${row.type}` : `Select ${row.type}`}
                               onClick={(e) => { e.stopPropagation(); toggleAddSelection(row.ref); }}
                             >
                               <IonIcon icon={ticked ? checkboxOutline : squareOutline} />
-                            </ActionIconButton>
-                          )}
-                          {/* Already where it is going: a faded box that does
-                              nothing, so the row says why it offers nothing
-                              rather than looking dead. The target's own row
-                              says it differently - it is not "in" itself. */}
-                          {!tickable && alreadyHome && (
-                            <ActionIconButton
-                              label={isCollection && row.ref._id === pickTarget
-                                ? "This is the collection being filled"
-                                : "Already in that collection"}
-                              onClick={(e) => e.stopPropagation()}
-                              className="action-icon-btn panel-filter-off"
-                            >
-                              <IonIcon icon={squareOutline} />
-                            </ActionIconButton>
-                          )}
-                          {/* Open is never dimmed, even on a row that is
-                              already home: it works, and a folder inside the
-                              target holds things that CAN be picked - this is
-                              the way to them. Only the box that does nothing
-                              is faded. */}
-                          {isCollection && (
-                            <ActionIconButton
-                              label="Open collection"
-                              onClick={(e) => { e.stopPropagation(); openFeatureListItem(row); }}
-                            >
-                              <IonIcon icon={arrowForwardOutline} />
                             </ActionIconButton>
                           )}
                         </>

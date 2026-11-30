@@ -118,7 +118,8 @@ UI DESIGN & INTERACTIONS
   opened it was replaced by the zoom in/out icons. Everything it offered has another route -
   Features list: click empty map; Add marker / Create path / Record path / Import features: the
   features list's Add chooser, or the map context menu; Copy link / Copy embedded / Export
-  features: the list's Share chooser; Offline maps: the list's Offline icon; About: the
+  features: the list's selection mode, Select all then Share selected; Offline maps: the list's
+  Offline icon; About: the
   attribution icon - EXCEPT "Delete all features", which now has no route at all
 - left mouse click / tap on map => features list panel opens (in embedded disabled) default sorted by the distance from map center when clicked
 - left mouse click / tap on feature => feature detail panel opens (in embedded disabled, posts marker-click/path-click to the embedding page instead)
@@ -170,10 +171,9 @@ UI DESIGN & INTERACTIONS
           granted, and declaring it got the app rejected from Google Play for accessing background
           location without a prominent disclosure. Do not add it back; see the comment in
           android-capacitor/app/src/main/AndroidManifest.xml.
-    - all four of those CREATING entries are hidden while features are being picked for a
-      collection (the list's Add > Select features to add): nothing is created in the middle of
-      filing what already exists. The three camera entries stay - looking around for what to pick
-      is exactly what one does there
+    - all four of those CREATING entries are hidden while the list is in SELECTION MODE:
+      nothing is created in the middle of picking out what already exists. The three camera
+      entries stay - looking around for what to pick is exactly what one does there
 - mouse wheel => zoom in/out
 - mouse over feature (alias cursor icon)
 - mouse over draggable feature (grab cursor icon)
@@ -288,59 +288,95 @@ FEATURES LIST PANEL
 - opening on menu option "Features list"
 - on landscape - left sidebar
 - on portrait - peeking bottom sheet (peek lvl. 0. - height: 25dvh, mid lvl. 1. - height: 50dvh, expanded lvl. 2. - height: 75dvh)
-- action icons: Add, Sort by distance, Sort by name, Share, Offline map, Filter, Close/Up
+- action icons: Add, Sort by distance, Sort by name, Offline map, Select, Filter, Close/Up
     - Filter sits last before the way out, the slot it holds in all three panels
     - Add - ion-icon name="add-outline" - a chooser: New marker, New path, Record path,
-      Import features, Select features to add, New collection. All of these are in the side menu too, which keeps them;
+      Import features, New collection. All of these are in the side menu too, which keeps them;
       the row is the quick route while you are looking at features
       - there is no longer a "Create new feature collection" row at the foot of the list: the
         chooser's New collection does the same thing, filing into whatever folder is on screen
         (handleCreateCollection reads the open level itself, wherever it is called from)
-      - SELECT FEATURES TO ADD fills a folder with what already exists, rather than making
-        something new - it is the one entry in the chooser that moves things rather than creating
-        them, which is why it sits last before New collection
-        - the folder on screen when it was chosen is the TARGET, remembered for the whole run, and
-          the list then jumps to the ROOT: the folder being filled is the one place with nothing
-          to pick in it, most of all when it is new and empty. From there the list is the list as
-          always - folders and all - and the breadcrumb goes anywhere
-        - the action row becomes: Save, Sort by distance, Sort by name, Select all / Deselect all,
-          Filter, Close-or-back. Save says where things are going ("Add 3 to \"Trip\"") and is faded
-          while nothing is ticked, counting what actually MOVES rather than what is ticked (one
+    - Select - ion-icon name="checkbox-outline", a ticked box - turns SELECTION MODE on. It is
+      the mark of what it leads to, not a box reporting its own state: nothing is ticked out here,
+      so there is nothing for an empty box to report. Only inside the mode does this slot start
+      saying what IS ticked, empty box and all. It is
+      the slot the Share chooser used to hold: sharing and exporting are things done to a
+      SELECTION now, so they live inside the mode (tick what should travel - the same button then
+      ticks everything on screen - and the selection's own Share carries it). A long press on any
+      row is the other way in
+      - SELECTION MODE is a plain multi-select with operations, not a step in filing something:
+        nothing is decided when it starts, and WHERE things go is asked at Save
+        - the list stays exactly where it is and behaves as it always does, folders and all: the
+          mode is about the rows in front of the user, and being moved to the root to start would
+          lose their place. The breadcrumb and the back arrow go anywhere, still picking
+        - the action row becomes: Save, Sort by distance, Sort by name, Share selected,
+          Select all / Deselect all, Filter, Close-or-back. Save and Share selected are faded
+          while nothing is ticked, counting what actually TRAVELS rather than what is ticked (one
           folder reads 1, whatever it holds)
-          - Select all and Deselect all share ONE slot: with nothing ticked it offers to tick the
-            rows on screen ("all" being what is in front of you, the list going a folder at a
-            time); with anything ticked it offers to clear the WHOLE selection, wherever it was
-            made, which is the way to start over. The icon shows the state (empty box /
-            ion-icon name="square-outline", ticked box / "checkbox-outline"), the label says the
-            action
+          - Select all and Deselect all share ONE slot - the same slot that turns the mode on -
+            and it reads the rows ON SCREEN ("all" being what is in front of you, the list going
+            a folder at a time): while anything listed is still unticked it offers to tick them
+            all (empty box, ion-icon name="square-outline"); once they all are it offers to clear
+            the WHOLE selection, wherever it was made (ticked box, "checkbox-outline"). The icon
+            shows the state, the label says the action
           - the last slot follows the ordinary list: inside a folder it is the back arrow, walking
             up a level WITHOUT leaving the mode; only at the root is it Close, which asks
-        - a row's side actions shrink to what the mode is about: a collection offers Select then
-          Open (to look inside it), everything else offers Select alone. A sight offers nothing and
-          cannot be ticked - it has no collection of its own and travels with its path
+        - SAVE is a chooser, naming the folder the list is showing AT THAT MOMENT - walk to the
+          destination and then act:
+          - Move selection to "Trip" - a feature lives in exactly one collection, so this is a
+            MOVE and it leaves wherever it was. A collection moves with its whole subtree, which
+            is why a folder cannot be dropped into itself or into one of its own descendants -
+            those picks are refused by name, the rest still go
+            - only the TOPMOST picks move: anything sitting inside a ticked folder travels with
+              that folder, and moving it on its own would take it out and flatten the subtree
+          - Copy selection to "Trip" - the same set, duplicated, the originals left where they
+            are. A ticked folder is copied whole, sub-folders and contents included, and the copy
+            is named against its new home. One undo covers the lot
+          - Discard selection - leaves the mode, moving nothing
+          - there is deliberately NO Delete here: this chooser is about filing what is ticked, and
+            a destructive action does not belong among the ways to file. Deleting stays the row's
+            own side action, one thing at a time
+        - SHARE SELECTED is the same three ways out the detail panel offers, pointed at the
+          selection: Copy link to selection, Copy embed code for selection, Export selection to
+          file. The payload is every ticked feature plus every ticked folder's whole subtree and
+          the folders themselves; the format alert's collection rule applies whenever it carries
+          folders (RontoJSON and GeoJSON only - see IMPORT/EXPORT FEATURES). One ticked thing
+          names the file after itself, otherwise it is "selection"
+        - a row's side actions shrink to two, and a SIGHT keeps neither - it offers nothing and
+          cannot be ticked, having no collection of its own and travelling with its path:
+          - Select is ALWAYS visible, on every row, pointed at or not: it is what the mode is
+            for, and a choice that has to be hunted for by hovering is a choice whose state
+            cannot be seen
+          - Open collection (ion-icon name="arrow-forward-outline") shows on a FOLDER once the
+            row is pointed at or selected, and sits to the LEFT of the tick - so the tick never
+            moves, being the one button always in the same place. It says out loud what the row's
+            second click does
           - that action's icon shows the STATE - "checkbox-outline" ticked, "square-outline" empty -
             while its label says what pressing it does (Select / Deselect). There is no separate
             tick on the row: the blue row is the at-a-glance cue, and two marks saying the same
             thing is one too many
         - a TICKED row is blue, and so is its feature on the map: every ticked feature glows blue,
           not just one. A collection glows nothing, a folder not being a thing on the map
-        - what a row's CLICK does depends on its kind, and never on where its side action is:
-          - a FOLDER is ticked by a click and OPENED by a double click, which leaves every tick
-            exactly as it was - the folder's own and its parents' alike. The whole selection is
-            put back rather than the first click's toggle being undone: toggling twice is not a
-            no-op, since letting a folder go also frees the folders it sits in, and toggling back
-            would re-tick the one and not the others. Looking inside changes nothing
-          - a FEATURE behaves as it does in the ordinary list: the first click frames it (zoom out
-            only, never panning), a slower second click flies to it, and nothing opens while
-            picking. Ticking it is its side action's job - looking at something should not be the
-            same gesture as choosing it
-          - a SIGHT can be framed and flown to the same way, and never ticked
+        - a FRAMED row - the one the last click moved the camera to - is GREY, row and feature
+          alike: the same grey the pointer gives, because it says the same thing. Blue is
+          "chosen", grey is "being looked at", and a ticked row stays blue however it was reached
+        - a row's CLICK never ticks - that is the side action's job, so that choosing something is
+          not a side effect of pointing at it:
+          - a FOLDER follows the ordinary list: the first click greys the row and brings up the
+            forward arrow that says what the next click will do, and the SECOND opens it. Walking
+            into a folder is how the list reaches a destination for Move or Copy, and it must not
+            happen by accident on the way past. Every tick stays exactly as it was
+          - a FEATURE frames itself (zoom out only, never panning), so it can be seen before it is
+            ticked, and the row and the feature go grey to say which one that was. Nothing opens
+            while picking: a detail panel would abandon the mode and the selection with it - the
+            one place the ordinary "second click opens" rule stops
+          - a SIGHT frames itself the same way, and can never be ticked
         - clicking a FEATURE ON THE MAP ticks it - a path by its line or either end vertex
         - TICKING A FOLDER ticks everything inside it, sub-folders and features alike, which is also
           what makes those features glow where they are drawn
           - and unticking anything inside a ticked folder UNTICKS THAT FOLDER, leaving its other
-            contents ticked: a ticked folder claims "all of this moves", and that stops being true
-            the moment a piece of it is let go. The siblings are then filed one by one instead
+            contents ticked: a ticked folder claims "all of this travels", and that stops being
+            true the moment a piece of it is let go. The siblings are then acted on one by one
         - the map context menu drops its four ways to CREATE (Add marker here, Add sight here,
           Create path here, Record path) for the duration, keeping only Center / Fly / Navigate
           here: looking around for what to pick is exactly what one does here, and a new marker
@@ -348,16 +384,7 @@ FEATURES LIST PANEL
         - Close, and a click on bare map, both ask - "Cancel selecting", with Discard selection
           (red) then Close - and only when something is ticked. Giving up moves nothing. Swiping
           the panel away drops the mode with it, there being no list left to pick from
-        - however it ends - saved, cancelled or dropped - the list reopens the folder that was
-          being FILLED, not wherever the hunt for features ended
-        - SAVE files everything ticked into the target: a feature lives in exactly one collection,
-          so this is a MOVE, and it leaves wherever it was. A collection moves with its whole
-          subtree, which is why a folder cannot be dropped into itself or into one of its own
-          descendants - those picks are refused by name, the rest still go - and the list lands in
-          the folder just filled, where the answer is
-          - only the TOPMOST picks are moved: anything sitting inside a ticked folder travels with
-            that folder, and moving it on its own would take it out of the folder and flatten the
-            subtree
+        - however it ends, the list stays where it is: there is no folder the mode came from
     - Sort by distance (asc/desc) - ion-icon name="radio-outline", distances are always measured from the map center
     - Sort by name (asc/desc) - ion-icon "text-outline"
     - Filter - ion-icon name="filter-outline" - one dialog in place of the four show/hide
@@ -387,8 +414,6 @@ FEATURES LIST PANEL
         applyFeatureVisibility, so the two cannot drift apart
       - the icon is tinted orange while any box is off, since one summary icon has to say what
         four self-dimming toggles used to, or a filtered list looks like an empty one
-    - Share - ion-icon name="share-social-outline" - a chooser: Copy link to features, Copy
-      embedded features, Export features (chooser style as in the detail panel)
     - Offline map - ion-icon name="globe-outline" - opens the offline maps panel; the features
       list gives way to it, because the two panels' render conditions are independent and would
       otherwise stack (same for the side-menu route)
@@ -433,14 +458,11 @@ FEATURES LIST PANEL
   does the revealing, as it always did
 - the first click SELECTS the row: a soft blue background, its side actions kept there, and the
   feature framed and glowing blue on the map
-- what the SECOND click does depends on how fast it came, measured from the click that selected the
-  row (300 ms, the window the rest of the app uses):
-    - a DOUBLE click opens the feature's detail panel, or enters the folder, where it turns orange
-    - a slower second click FLIES to the feature - the camera move the detail panel's rocket does,
-      panel-aware, without opening anything. On a folder it does nothing: a folder has no geometry
-      of its own, so there is nothing to fly to
-    - nothing is delayed to tell the two apart: at the second click the gap since the first is
-      already known. The same from a tap, where the double tap is the same gesture
+- the SECOND click OPENS it - the feature's detail panel, or the folder, where it turns orange.
+  There is no timing in it any more: no double-click window, and no slow second click that flew to
+  the feature. Flying is the detail panel's rocket, where it is spelled out
+    - the offline panel is the exception and keeps the two-speed second click: a region has
+      nothing to open, so a slow second click still flies to it and a fast one does nothing
     - the row's own "Open" side action is still the spelled-out way in
 - nothing is draggable from the list: selecting a marker only lights and frames it, and selecting a
   path does not offer its sights either. A feature becomes draggable when its own detail panel is
@@ -448,8 +470,14 @@ FEATURES LIST PANEL
 - framing only ever zooms OUT, until everything the row stands for clears the panel: it never pans,
   so the user keeps their bearings, and never zooms in, so a single marker is not dived at. A row
   whose features are already in view moves the camera not at all
-- on touch devices there is no long press on rows, and on rows that open nothing (detail header,
-  description, tracing record) the second tap hides the actions again
+- a LONG PRESS on a features-list row (500 ms, the window the action icons' own long press uses
+  for their tooltip) turns SELECTION MODE on with that row ticked, from a mouse as from a finger -
+  the press is the whole gesture, so the click it ends with neither frames nor opens anything
+    - a press that starts on one of the row's own buttons belongs to the button, which shows its
+      tooltip on exactly this gesture; a press that moves more than a few px is a scroll; and
+      either way the click that follows does its ordinary job
+    - on rows that open nothing (detail header, description, tracing record) the second tap hides
+      the actions again
 - when feature detail panel closes then feature list panel reopens (in same height level and same collection) 
 - when user click on feature while feature list is opened then closing feature detail panel it will reopen feature list
 
@@ -460,8 +488,10 @@ FEATURE COLLECTIONS
     - remember the feature collection that is opened, when adding marker or creating path save at the opened feature collection
     - row interaction: same as feature rows except that a folder row moves no camera - its contents
       are not on the map while the list is outside it, so there is nothing to bring into view:
-      mouse over reveals the side actions, the first click enters the folder; on touch the first
-      tap reveals and the second enters. The icon is part of the row and opens nothing by itself
+      mouse over reveals the side actions, the first click selects the row and the second enters
+      the folder; on touch the first tap reveals and selects. The same while picking, where the
+      forward arrow it reveals is the other way in. The icon is part of the row and opens nothing
+      by itself
     - duplicate on a folder copies the folder, its sub-folders and all of their contents; the copy is
       a sibling of the original and the copies keep their own names inside the new folders
     - back affordance: the sticky ← <name> row at the top of the list is clickable and leaves the
@@ -516,8 +546,8 @@ FEATURE DETAIL PANEL
 - opening on left mouse click / tap on feature
 - on landscape - left sidebar
 - on portrait - peeking bottom sheet (minimized lvl. 1. - height: 25dvh, half state lvl. 2. - height: 50dvh, expanded lvl. 3. - height: 75dvh)
-- action icons: Center, Fly, Navigate, Record/Trace, Share, Filter, Back - the row reads
-  Center, Fly, Navigate, Share, Record/Trace, Filter, Back on screen. Set name is not here: it is
+- action icons: Center, Fly, Navigate, Share, Record/Trace, Filter, Back - in that order on
+  screen, the share before the ribbon. Set name is not here: it is
   one of the header row's own side actions, which is where acting ON the feature lives
     - Center to marker/sight/path - ion-icon name="locate-outline"
     - Fly to marker/sight/path - ion-icon name="rocket-outline"
@@ -655,7 +685,7 @@ FEATURE DETAIL PANEL
   sights are listed
 - a sight row behaves like a features-list row: mouse over glows that sight alone grey and shows
   its side actions, the first click selects it - soft blue row, side actions kept, framed (zoom out
-  only) - a double click opens it and a slower second click flies to it. The same from a tap
+  only) - and the second click opens it, with no timing in it. The same from a tap
 - the filter reaches inside a path's panel: a sight filtered out (Sights off, or the path's own
   travel mode off) is not listed here either, and the Sights group row goes with the last of them.
   It was the one place a filtered-out sight still showed, which made the filter look broken. The
@@ -849,6 +879,31 @@ IMPORT/EXPORT FEATURES
 - option for import and export map features is in main context menu
 - export marker/sight (support: JSON, GeoJSON, GPX, KML)
 - export path/track (support: JSON, GeoJSON, GPX, KML, FIT)
+- export FEATURE COLLECTION (support: RontoJSON, GeoJSON only) - the other formats cannot say what
+  a folder is: GPX 1.1 and FIT have no folder concept at all, and KML has <Folder> but its writer
+  emits a flat document. The format alert offers the two and no more when the scope is a collection
+    - the way to it is the features list's SELECTION: tick a folder - which ticks its whole
+      subtree - and Share selected. There is no separate export action on a collection row, and
+      the plain "share everything" is the same route with Select all pressed at the root
+    - the FILTER is deliberately not applied: it is how the sender happens to be looking at the
+      list, and a file or link that silently leaves half the data out is a trap. Picking a subset
+      on purpose is what the ticks are for. Hidden features travel too
+    - a feature previewing its deletion inside the undo window, and a path still being drawn, are
+      left out - persistSavedFeatures leaves them out as well, and handing over half a path or
+      something just deleted is not what the user asked for
+    - the exported name becomes a filename, so the characters a path is made of are replaced first
+- FOLDERS TRAVEL IN RONTOJSON: a payload carries a `collections` array - id, name, parentId,
+  description - and each feature a `collectionId`. Ids are minted per payload (c1, c2...) so a
+  payload says nothing about the sender's storage and a collectionId can only point inside the
+  same payload
+    - GeoJSON cannot nest, so each feature records its folder PATH as a property instead
+      ("folder": "Trip/Day 1"): other tools ignore it, a human can read it, and nothing is silently
+      lost
+    - importing a payload with folders REBUILDS the tree, inside the one "Imported on yyyy-mm-dd"
+      folder every import still lands in - so an import arrives in one findable place and its Undo
+      takes the whole tree with it. A folder whose parent is missing lands at the payload's top
+      level rather than vanishing, the rule hydration already follows for a hand-edited blob
+    - an embed builds no folders: there is no features list in one to show a tree in
 1) RontoJSON (.rontojson)
 - format like in Firestore database
 2) GeoJSON (.geojson)
@@ -886,6 +941,15 @@ SHARING LINKS & EMBEDDED CODE
 - features
     ?lat=<center_lat>&long=<center_lng>&zoom=<z>&bearing=<b>&pitch=<p>
     &features_collection=<docId>
+    - the document is written to Firestore ("featuresCollections") and holds
+      { created, markers, paths, collections } - the same payload the file export writes, so a
+      shared FOLDER arrives as a folder, and a share from the root carries the whole tree
+    - scope and filter as for the export above: what is ticked, each ticked folder whole,
+      unfiltered
+    - the embed code is this link plus &embedded=true&style=<id>, so it carries exactly the same
+      payload; the embedded view has no features list, so it simply draws everything in it
+    - a failed upload (offline, App Check, a document over Firestore's 1 MiB) says so in a toast
+      instead of failing silently, and an empty map is not shared at all
 - embedded code - const iframe = `<iframe style="width: 100%; height: 100%; border: none;" allow="fullscreen" scrolling="no" src="<link>"></iframe>`;
     - the copied link always carries &embedded=true&style=<idMapStyle>
 - embedded options (opt-in, hand-added to the copied link; only meaningful with &embedded=true)
