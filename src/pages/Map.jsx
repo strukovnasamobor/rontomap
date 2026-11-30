@@ -1261,6 +1261,9 @@ export default function Map() {
 
 
   const [exportAlert, setExportAlert] = useState(null); // { data, scope, baseName }
+  // The export the user has chosen a format for, held back while they are asked
+  // about what that format cannot carry: { data, scope, baseName, format, lost }
+  const [exportLossAlert, setExportLossAlert] = useState(null);
   // One chooser serves the detail panel's Share, the features list's Add and the
   // list's Share: { title, options: [{ text, run }] }, or null when none is up.
   const [filterAlert, setFilterAlert] = useState(false);
@@ -7024,10 +7027,23 @@ export default function Map() {
     setExportAlert({ data, scope: { type: "marker", marker: data.markers[0] }, baseName });
   };
 
-  const confirmExport = async (format) => {
-    if (!exportAlert) return;
-    const { data, scope, baseName } = exportAlert;
-    setExportAlert(null);
+  // How many sights this export would carry, counted on the paths it actually
+  // covers. FIT is offered on a single path, so scope.path is that path.
+  const sightsInExport = (data, scope) => {
+    const paths = scope?.type === "path" && scope.path
+      ? (data.paths || []).filter((p) => p === scope.path || p.id === scope.path.id)
+      : (data.paths || []);
+    return paths.reduce((n, pathData) => n + (pathData.sights?.length || 0), 0);
+  };
+
+  // FIT is the one format with no way to say "sight": its writer emits a run of
+  // record messages and nothing else, where RontoJSON keeps them, GPX writes
+  // them as waypoints with a rontomap:sight extension, and GeoJSON and KML as
+  // linked point features. So FIT is the one format that has to warn.
+  const SIGHTLESS_FORMATS = ["fit"];
+
+  const runExport = async (job) => {
+    const { data, scope, baseName, format } = job;
     try {
       // The name is the user's - a folder's or a feature's - and goes straight
       // into a filename, so the characters a path is made of cannot stay in it.
@@ -7042,6 +7058,26 @@ export default function Map() {
     } catch (e) {
       showToast(e.message, 3000);
     }
+  };
+
+  // Chosen but not yet run: what is lost has to be said BEFORE the file is
+  // written, and a second overlay cannot be opened while the first is still
+  // dismissing - so the job waits in a ref and the format alert's own
+  // onDidDismiss hands it over, the way the chooser hands over a choice.
+  const pendingExportLossRef = useRef(null);
+
+  const confirmExport = async (format) => {
+    if (!exportAlert) return;
+    const job = { ...exportAlert, format };
+    const lost = SIGHTLESS_FORMATS.includes(format)
+      ? sightsInExport(job.data, job.scope)
+      : 0;
+    setExportAlert(null);
+    if (lost > 0) {
+      pendingExportLossRef.current = { ...job, lost };
+      return;
+    }
+    await runExport(job);
   };
 
   const handleDeleteAllFeatures = () => {
@@ -13466,7 +13502,12 @@ export default function Map() {
       <IonAlert
         isOpen={!!exportAlert}
         cssClass={alertClass()}
-        onDidDismiss={() => setExportAlert(null)}
+        onDidDismiss={() => {
+          setExportAlert(null);
+          const held = pendingExportLossRef.current;
+          pendingExportLossRef.current = null;
+          if (held) setExportLossAlert(held);
+        }}
         header="Export format"
         buttons={[
           { text: "RontoJSON", handler: () => confirmExport("rontoJson") },
@@ -13483,6 +13524,27 @@ export default function Map() {
             ? [{ text: "FIT", handler: () => confirmExport("fit") }]
             : []),
           { text: "Close", role: "cancel" },
+        ]}
+      />
+      <IonAlert
+        isOpen={!!exportLossAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => setExportLossAlert(null)}
+        header="Sights will be left out"
+        message={(() => {
+          const n = exportLossAlert?.lost ?? 0;
+          return `FIT has no way to carry a sight, so ${n === 1 ? "the sight" : `all ${n} sights`} of this path will not be in the file. The path itself is exported as it is. Export anyway?`;
+        })()}
+        buttons={[
+          {
+            text: "Export",
+            handler: () => {
+              const job = exportLossAlert;
+              setExportLossAlert(null);
+              if (job) runExport(job);
+            },
+          },
+          { text: "Cancel", role: "cancel" },
         ]}
       />
       {isSideMenuOpen && (

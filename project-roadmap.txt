@@ -879,6 +879,18 @@ IMPORT/EXPORT FEATURES
 - option for import and export map features is in main context menu
 - export marker/sight (support: JSON, GeoJSON, GPX, KML)
 - export path/track (support: JSON, GeoJSON, GPX, KML, FIT)
+    - FIT CANNOT CARRY A SIGHT: its writer emits a file_id and a run of record messages and
+      nothing else, where RontoJSON keeps sights as they are, GPX writes each as a waypoint with
+      a rontomap:sight extension, and GeoJSON and KML as point features linked by pathId. So FIT
+      is the one format that loses something, and picking it for a path that HAS sights asks
+      first - "Sights will be left out", naming how many, with Export then Cancel. Cancel writes
+      no file; a path with no sights is never asked
+    - and FIT is offered for a PATH only - never for a marker, a sight or a folder. There is no
+      standard FIT message for a lone point: the waypoint message Garmin writes to
+      GARMIN/Locations/Locations.fit (global message number 29) was never published in the Global
+      FIT Profile, so the official decoder does not recognise it, and course_point only exists
+      inside a course built from a path. A marker's GPX <wpt> is understood everywhere, which is
+      what it is exported as
 - export FEATURE COLLECTION (support: RontoJSON, GeoJSON only) - the other formats cannot say what
   a folder is: GPX 1.1 and FIT have no folder concept at all, and KML has <Folder> but its writer
   emits a flat document. The format alert offers the two and no more when the scope is a collection
