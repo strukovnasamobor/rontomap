@@ -562,7 +562,7 @@ const PATH_MODES = [
   { key: "car", label: "Car" },
 ];
 
-function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply }) {
+function FilterModal({ isOpen, isDark, value, showOfflineRows, showPickRows, onCancel, onApply }) {
   const [draft, setDraft] = useState(value);
 
   // Re-seed whenever it opens, so a cancelled edit never leaks into the next one.
@@ -651,6 +651,26 @@ function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply
           state={draft.hidden ? "on" : "off"}
           onToggle={() => setDraft((d) => ({ ...d, hidden: !d.hidden }))}
         />
+        {/* While picking, the two questions a list of ticks raises - "what have
+            I got" and "what is left" - are the two rows below. Offered only
+            while picking, since outside it nothing is ticked and they would
+            filter nothing. They act on the LIST only, never on the map: the
+            map is how more things are found to tick. */}
+        {showPickRows && (
+          <>
+            <div className="filter-modal-sep" />
+            <Row
+              label="Selected"
+              state={draft.picked ? "on" : "off"}
+              onToggle={() => setDraft((d) => ({ ...d, picked: !d.picked }))}
+            />
+            <Row
+              label="Unselected"
+              state={draft.unpicked ? "on" : "off"}
+              onToggle={() => setDraft((d) => ({ ...d, unpicked: !d.unpicked }))}
+            />
+          </>
+        )}
         {/* The offline rows govern the offline panel's list and the rectangles
             it draws, so they are offered THERE - in the panel that lists
             offline maps - and nowhere else. That panel shows both sets, the
@@ -971,6 +991,10 @@ export default function Map() {
   const [featListFilter, setFeatListFilter] = useState({
     markers: true, sights: true, paths: true, hidden: true,
     modes: { free: true, foot: true, bike: true, car: true },
+    // The selection half, offered only while picking: with a hundred rows
+    // ticked across a tree, "what have I got" and "what is left" are the two
+    // questions the list cannot otherwise answer.
+    picked: true, unpicked: true,
     // The offline half of the same dialog: the base map row, the region rows
     // and whether regions hidden one by one are listed at all.
     baseMap: true, regions: true, hiddenRegions: true,
@@ -992,7 +1016,7 @@ export default function Map() {
   const [selectMode, setSelectMode] = useState(false);
   // The ticked features and collections, held as object references: they are
   // the same objects the list and the map hand around, and nothing here
-  // outlives the session.
+  // outlives the session. (Declared with the picking state below.)
   const [addSelection, setAddSelection] = useState(() => new Set());
   const [cancelSelectAlert, setCancelSelectAlert] = useState(false);
   // The map's handlers are set up once, so they reach the mode through refs.
@@ -9144,7 +9168,7 @@ export default function Map() {
     }
   }, [featListSort]);
 
-  const featuresListItems = useMemo(() => {
+  const featuresListAll = useMemo(() => {
     const map = mapRef.current;
     if (!map) return [];
     // Distance sort is always measured from the current map center; re-runs on
@@ -9310,6 +9334,24 @@ export default function Map() {
     return field === "name" ? [...collectionRows, ...rows] : [...rows, ...collectionRows];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [featListFilter, featListSort, mapCenterTick, featuresVersion, openCollectionId]);
+
+  // The selection filter is applied HERE rather than inside the memo above, so
+  // that ticking one thing does not rebuild the whole list; and it is applied
+  // to the LIST alone, never to the map - the map is how more things are found
+  // to tick, and emptying it while picking would take that away.
+  // A sight has no tick of its own: it is ticked when its path is, so it rides
+  // with its path through this filter as it does through the sort.
+  const featuresListItems = useMemo(() => {
+    if (!selectMode) return featuresListAll;
+    const { picked, unpicked } = featListFilter;
+    if (picked && unpicked) return featuresListAll;
+    return featuresListAll.filter((item) => {
+      const ref = item.ref;
+      const on = addSelection.has(ref)
+        || (!!ref._sightPath && addSelection.has(ref._sightPath));
+      return on ? picked : unpicked;
+    });
+  }, [featuresListAll, selectMode, addSelection, featListFilter]);
 
   // Opening a row: a feature opens its details panel, a collection is entered.
   // It is the second click on a row, the first having selected it, or the
@@ -9773,6 +9815,12 @@ export default function Map() {
   const allListedTicked = listedTickable.length > 0
     && listedTickable.every((item) => addSelection.has(item.ref));
 
+  // The selection rows are only offered while picking, so only then can they be
+  // doing anything - exactly the split the offline rows already make, one icon
+  // promising only what the dialog it opens actually offers.
+  const pickFiltered = !!selectMode
+    && (!featListFilter.picked || !featListFilter.unpicked);
+
   // What actually moves on Save: a thing inside a ticked folder travels with
   // that folder, so moving it on its own would flatten the subtree.
   const topLevelPicks = (() => {
@@ -9826,11 +9874,15 @@ export default function Map() {
     });
   };
 
-  // A press held on a row - mouse or finger alike - turns selection mode on
-  // with that row ticked. 500 ms is the window ActionIconButton's own long
-  // press already uses for its tooltip, so the two gestures feel the same.
+  // Two ways into selection mode from a row, one per input: a RIGHT CLICK with
+  // a mouse, and a long press with a finger. A mouse has a second button and a
+  // right click is instant, so making a mouse user hold still for half a second
+  // was asking them to wait for something they can simply click; touch has no
+  // second button, so the press stays its way in.
   // The press IS the whole gesture: the click it ends with must not also frame
-  // or open the row, which is what the capture handler below is for.
+  // or open the row, which is what the capture handler below is for. 500 ms is
+  // the window ActionIconButton's own long press uses for its tooltip, so the
+  // two gestures feel the same.
   const ROW_PRESS_MS = 500;
   const rowPressRef = useRef({ timerId: null, x: 0, y: 0, fired: false });
 
@@ -9844,6 +9896,8 @@ export default function Map() {
     onPointerDown: (e) => {
       noteRowPointer(e);
       cancelRowPress();
+      // A mouse has the right click instead - see onContextMenu below.
+      if (e.pointerType === "mouse") return;
       // A press on one of the row's own buttons belongs to the button, which
       // shows its tooltip on exactly this gesture.
       if (e.target?.closest?.("button")) return;
@@ -9874,6 +9928,22 @@ export default function Map() {
       rowPressRef.current.fired = false;
       e.stopPropagation();
       e.preventDefault();
+    },
+    // The mouse's way in - and, once in, its way to tick anything else without
+    // aiming at the checkbox. The map's own context menu must not open on top
+    // of the panel either way, which is why this is preventDefault'd whatever
+    // it ends up doing.
+    onContextMenu: (e) => {
+      e.preventDefault();
+      // A long press on a touch screen fires contextmenu too, and acting on it
+      // would undo the tick the press has just made.
+      if (lastPointerTypeRef.current !== "mouse") return;
+      if (!ref || (!ref._isCollection && ref._sightPath)) return;
+      if (selectModeRef.current) {
+        toggleAddSelection(ref);
+        return;
+      }
+      startSelectFeatures(ref);
     },
   });
 
@@ -13473,6 +13543,9 @@ export default function Map() {
         // The offline panel's own flag says which dialog is being asked for;
         // the two panels cannot both be up, so no extra state is needed.
         showOfflineRows={showOfflineMapsPanel}
+        // The features list is what is open while picking, so the offline
+        // panel's own Filter never shows these.
+        showPickRows={selectMode && !showOfflineMapsPanel}
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
       />
@@ -13856,10 +13929,10 @@ export default function Map() {
                     <IonIcon icon={allListedTicked ? checkboxOutline : squareOutline} />
                   </ActionIconButton>
                   <ActionIconButton
-                    label={featuresFiltered ? "Filter (on)" : "Filter"}
+                    label={featuresFiltered || pickFiltered ? "Filter (on)" : "Filter"}
                     onClick={() => setFilterAlert(true)}
                   >
-                    <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
+                    <IonIcon icon={filterOutline} className={featuresFiltered || pickFiltered ? "filter-icon-active" : undefined} />
                   </ActionIconButton>
                   {/* One slot, as in the ordinary list: inside a folder it is
                       the way out of THAT folder - walking up a level, still
@@ -14012,7 +14085,6 @@ export default function Map() {
                       // that needs no trip to the toolbar. It brings
                       // onPointerDown with it, noteRowPointer included.
                       {...rowLongPressProps(row.ref)}
-                      onContextMenu={(e) => e.preventDefault()}
                       onClick={() => {
                         if (selectMode) { handlePickRowClick(row); return; }
                         handleRowClick(row);

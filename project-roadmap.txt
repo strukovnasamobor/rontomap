@@ -391,6 +391,14 @@ FEATURES LIST PANEL
       toggles that used to sit in this row: Markers, Sights, Paths with the four travel modes
       (Free/Foot/Bike/Car - the icon each path row already shows) NESTED and indented under it,
       and Hidden features. Cancel discards, Apply commits
+      - while PICKING, two more rows under a hairline: Selected and Unselected. With a hundred
+        rows ticked across a tree, "what have I got" and "what is left" are the two questions a
+        list of ticks raises and cannot otherwise answer; turning both off lists nothing, which is
+        what it says. They are offered only in selection mode - outside it nothing is ticked and
+        they would filter nothing - so the icon tints for them only there
+      - and they filter the LIST alone, never the map: the map is how more things are found to
+        tick, and emptying it mid-pick would take that route away. A sight has no tick of its own,
+        so it rides with its path through this filter as it does through the sort
       - the OFFLINE rows - Base map, Offline regions, Hidden regions - are not here: they are
         offered in the offline maps panel, which lists the things they govern. That panel shows
         BOTH sets, under a hairline, the features behind it being drawn all the same; this row's
@@ -470,12 +478,21 @@ FEATURES LIST PANEL
 - framing only ever zooms OUT, until everything the row stands for clears the panel: it never pans,
   so the user keeps their bearings, and never zooms in, so a single marker is not dived at. A row
   whose features are already in view moves the camera not at all
-- a LONG PRESS on a features-list row (500 ms, the window the action icons' own long press uses
-  for their tooltip) turns SELECTION MODE on with that row ticked, from a mouse as from a finger -
-  the press is the whole gesture, so the click it ends with neither frames nor opens anything
-    - a press that starts on one of the row's own buttons belongs to the button, which shows its
-      tooltip on exactly this gesture; a press that moves more than a few px is a scroll; and
-      either way the click that follows does its ordinary job
+- SELECTING A ROW FROM THE ROW ITSELF, one gesture per input - no trip to the action row:
+    - with a MOUSE, a RIGHT CLICK. A mouse has a second button and a right click is instant, so
+      making it hold still for half a second was asking it to wait for something it can simply
+      click. It turns SELECTION MODE on with that row ticked; once in the mode it ticks (and
+      un-ticks) whatever row it lands on, which is the quick way to pick several without aiming at
+      the checkboxes. The map's own context menu never opens over the panel either way
+    - on TOUCH, a LONG PRESS (500 ms, the window the action icons' own long press uses for their
+      tooltip), there being no second button to press. The press is the whole gesture, so the
+      click it ends with neither frames nor opens anything
+      - a press that starts on one of the row's own buttons belongs to the button, which shows its
+        tooltip on exactly this gesture; a press that moves more than a few px is a scroll; and
+        either way the click that follows does its ordinary job
+      - a long press on a touch screen also fires a contextmenu, which is deliberately ignored:
+        acting on it would un-tick what the press had just ticked
+    - a SIGHT can be neither right-clicked nor pressed into the mode: it cannot be ticked at all
     - on rows that open nothing (detail header, description, tracing record) the second tap hides
       the actions again
 - when feature detail panel closes then feature list panel reopens (in same height level and same collection) 
