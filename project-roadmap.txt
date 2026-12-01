@@ -6,15 +6,20 @@ Free (no ads) and simple 3D map for orientation (online and offline), for naviga
 features (markers/sights and paths/tracks) by link or embeded code, for finding and tracing paths.
 
 UPGRADES
-- login - sync features collection and features, trace records, offline regions and offline routing data
-- public collection - button to make feature public, allow rating, comments, traced data, show public features (depending of zoom, ratings and traced data)
+- login 
+  - sync features collection and features, trace records, offline regions and offline routing data
+  - person-circle-outline instead of info icon, in embedded mode leave info icon
 - location sharing
+- public collection - button to make feature public, allow rating, comments, traced data, show public features (depending of zoom, ratings and traced data)
 
 NEW VERSIONS
 - change version in build gradle
 - test web (Desk., And. i iOS) on portrait and landscape
 - test PWA (Desk., And. i iOS) on portrait and landscape
 - test Android on portrait and landscape
+
+FUNCTIONALITIES
+https://docs.google.com/spreadsheets/d/1no5W-1mDotm4eKghzjjsqetgft5C3l7uLmeSO7iH2jw/edit
 
 TERMINOLOGY
 - Features - set of markers and paths on a map
@@ -42,7 +47,8 @@ UI DESIGN & INTERACTIONS
 - bottom
     - left - attribute icon & scale
       - clicking the attribution (i) does BOTH: it expands the data credits, as Mapbox's own
-        control always has, and it opens About. Tooltip: "Attribution & About"
+        control always has, and it opens About. Tooltip: "About" - what the press GIVES you,
+        rather than a list of what it does
       - only a real press does that. The app collapses the credits by calling .click() on the
         same button whenever something else on the map is pressed, so the handler ignores any
         click with isTrusted false - otherwise every dismissal would pop About open
@@ -213,7 +219,7 @@ DIALOGS
   Same idea as the stacked dialogs, read across instead of down - the way out leads, the
   commitment is furthest from it. OK is the confirm label in all four text modals (the offline
   rename said "Save" until the rest were looked at side by side)
-- Attribution & About (reached by clicking the attribution icon, bottom left)
+- About (reached by clicking the attribution icon, bottom left)
   - the heading carries the app icon, as a ::before on .alert-title: IonAlert's header is a
     plain string and Ionic strips HTML from alert strings, so CSS is the way in
   - embedded mode gets its own shorter text, because most of the full app's instructions are
@@ -342,8 +348,37 @@ FEATURES LIST PANEL
           the folders themselves; the format alert's collection rule applies whenever it carries
           folders (RontoJSON and GeoJSON only - see IMPORT/EXPORT FEATURES). One ticked thing
           names the file after itself, otherwise it is "selection"
-        - a row's side actions shrink to two, and a SIGHT keeps neither - it offers nothing and
-          cannot be ticked, having no collection of its own and travelling with its path:
+        - SIGHTS CAN BE TICKED, like anything else listed, and a PATH's own tick CYCLES through
+          three states rather than toggling - "the path and its sights" and "the path" being two
+          different answers once a sight can be acted on by itself:
+              off -> the path and every sight on it -> the path ALONE -> off
+          - one box cannot show three states, so the LABEL says what the next press does: Select
+            path, then "Deselect sights", then "Deselect path". The path's box is ticked for both
+            of the on states; what tells them apart is the SIGHTS' boxes going empty, and their
+            pins going dark on the map with them
+          - a path with no sights keeps the plain two-state toggle: there is no middle state to
+            visit
+          - UN-TICKING A SIGHT LEAVES ITS PATH TICKED, unlike un-ticking a feature inside a folder,
+            which still un-ticks the folder. A sight is carried by its path whatever its own box
+            says, so letting one go is how a file is told to leave it out - not a way to drop the
+            path the user was aiming past. A folder's child has no such reading: there, leaving the
+            folder ticked would carry the child along inside it with nothing saying so
+          - so a sight picked WITHOUT its path is a pick of its own, and has somewhere to go
+          - MOVE detaches it: a sight cannot be filed anywhere AS a sight, so moving one without
+            its path turns it into a MARKER where it stands, filed in the destination like any
+            other. The toast says so ("A sight became a marker.") - finding a marker where one
+            expected a sight is worse than being told
+          - COPY does the same without touching the original, which stays on its path
+          - SHARE/EXPORT of a selection carries it the same way: as a marker, in its path's
+            folder, and asks first (see IMPORT/EXPORT FEATURES). Tick the path as well and the
+            path carries it as a sight instead, the sight then not being a pick of its own, and
+            nothing is asked
+          - and a file carries only the TICKED sights of a path: in the middle state the path goes
+            out with none of them, which is what that state is for. The stored path is untouched -
+            the payload is built from a copy with the rest left out
+          - MOVE and COPY cannot do that: a sight lives on its path and travels wherever the path
+            goes, so a path moved or copied arrives whole however its sights are ticked
+        - a row's side actions shrink to two:
           - Select is ALWAYS visible, on every row, pointed at or not: it is what the mode is
             for, and a choice that has to be hunted for by hovering is a choice whose state
             cannot be seen
@@ -370,8 +405,9 @@ FEATURES LIST PANEL
             ticked, and the row and the feature go grey to say which one that was. Nothing opens
             while picking: a detail panel would abandon the mode and the selection with it - the
             one place the ordinary "second click opens" rule stops
-          - a SIGHT frames itself the same way, and can never be ticked
-        - clicking a FEATURE ON THE MAP ticks it - a path by its line or either end vertex
+          - a SIGHT frames itself the same way; its tick is its side action's, as for any row
+        - clicking a FEATURE ON THE MAP ticks it - a path by its line or either end vertex, which
+          ticks its sights with it, and a sight by its own pin, which ticks only the sight
         - TICKING A FOLDER ticks everything inside it, sub-folders and features alike, which is also
           what makes those features glow where they are drawn
           - and unticking anything inside a ticked folder UNTICKS THAT FOLDER, leaving its other
@@ -397,8 +433,7 @@ FEATURES LIST PANEL
         what it says. They are offered only in selection mode - outside it nothing is ticked and
         they would filter nothing - so the icon tints for them only there
       - and they filter the LIST alone, never the map: the map is how more things are found to
-        tick, and emptying it mid-pick would take that route away. A sight has no tick of its own,
-        so it rides with its path through this filter as it does through the sort
+        tick, and emptying it mid-pick would take that route away
       - the OFFLINE rows - Base map, Offline regions, Hidden regions - are not here: they are
         offered in the offline maps panel, which lists the things they govern. That panel shows
         BOTH sets, under a hairline, the features behind it being drawn all the same; this row's
@@ -481,7 +516,9 @@ FEATURES LIST PANEL
 - SELECTING A ROW FROM THE ROW ITSELF, one gesture per input - no trip to the action row:
     - with a MOUSE, a RIGHT CLICK. A mouse has a second button and a right click is instant, so
       making it hold still for half a second was asking it to wait for something it can simply
-      click. It turns SELECTION MODE on with that row ticked; once in the mode it ticks (and
+      click. It turns SELECTION MODE on with that row ticked - contents and all, a folder
+      bringing its subtree and a path its sights, so entering the mode ON something leaves the
+      same selection as entering it and then ticking that thing; once in the mode it ticks (and
       un-ticks) whatever row it lands on, which is the quick way to pick several without aiming at
       the checkboxes. The map's own context menu never opens over the panel either way
     - on TOUCH, a LONG PRESS (500 ms, the window the action icons' own long press uses for their
@@ -492,7 +529,6 @@ FEATURES LIST PANEL
         either way the click that follows does its ordinary job
       - a long press on a touch screen also fires a contextmenu, which is deliberately ignored:
         acting on it would un-tick what the press had just ticked
-    - a SIGHT can be neither right-clicked nor pressed into the mode: it cannot be ticked at all
     - on rows that open nothing (detail header, description, tracing record) the second tap hides
       the actions again
 - when feature detail panel closes then feature list panel reopens (in same height level and same collection) 
@@ -592,6 +628,17 @@ FEATURE DETAIL PANEL
       anything else to the feature list at the feature's own folder. It is not one of the header
       row's side actions - those act ON the feature. The panel can still be dismissed outright by
       swiping it left, or by dragging the bottom sheet down past its minimum
+    - DELETING the feature the panel is showing goes back the same way, since the panel is then
+      left with nothing to show and the one place that follows from the deletion is where the
+      thing was LISTED: a sight to its path's details, anything else to the feature list at the
+      DELETED FEATURE'S own folder - read from the feature rather than from whatever level the
+      list happens to be showing, the feature being the thing that was deleted. The list comes
+      back where it was scrolled, and the undo toast is there to put the feature back
+      - only when the list was open behind the details, which is what "opened from the list"
+        means. A feature opened from the MAP has no list to go back to, and conjuring one would
+        answer a question nobody asked - there the panel simply closes
+      - a sight deleted along with its path has no path to return to, so it goes to the folder
+        level like anything else
 - RECORDS (markers and sights, alongside a path's tracing data)
     - pressing the ribbon on a marker or sight records that the user was there: one record
       holding the date and the time. It is the same kind of record a trace leaves, minus the span
@@ -895,6 +942,23 @@ IMPORT/EXPORT FEATURES
 - export map features (support: RontoJSON, GeoJSON, GPX, KML)
 - option for import and export map features is in main context menu
 - export marker/sight (support: JSON, GeoJSON, GPX, KML)
+    - A SIGHT LEAVING ON ITS OWN STOPS BEING ONE, and is asked about at the SHARE action, before
+      the chooser opens: "Share sight as a marker without path" - "A sight is a position along its path, which
+      nothing it is shared or exported in can say about a feature on its own. It goes out as a
+      marker where it stands, without its path. Continue?", with Continue then Cancel. Continue
+      opens the usual chooser; Cancel stops there
+      - asked at Share rather than behind each way out, because all three lose the same thing: a
+        link, an embed and a file all carry the sight as a plain point. The loss is in the
+        collector (collectMarker) rather than in any writer, so the format never comes into it
+      - the SELECTION asks the same question on BOTH of its roads, naming how many sights are
+        travelling alone: at Share, and at SAVE - "Save sight as a marker without path", since
+        Move and Copy both turn such a sight into a marker, so the question comes before the
+        choice between them. A path's own sights are not picks of their own and travel inside it,
+        so that selection is not asked about on either road
+      - the message says what the road in question actually does: a file cannot describe a lone
+        sight, and a collection cannot hold one
+      - a path's own export is not asked about here - only FIT loses its sights, which is the
+        question above
 - export path/track (support: JSON, GeoJSON, GPX, KML, FIT)
     - FIT CANNOT CARRY A SIGHT: its writer emits a file_id and a run of record messages and
       nothing else, where RontoJSON keeps sights as they are, GPX writes each as a waypoint with

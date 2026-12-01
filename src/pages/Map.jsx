@@ -1288,6 +1288,12 @@ export default function Map() {
   // The export the user has chosen a format for, held back while they are asked
   // about what that format cannot carry: { data, scope, baseName, format, lost }
   const [exportLossAlert, setExportLossAlert] = useState(null);
+  // A sight acted on WITHOUT its path stops being a sight, whichever road it
+  // takes: it is shared and exported as a marker, and moved and copied as one.
+  // Asked once, at Save or at Share - before the chooser, since every option
+  // behind it loses the same thing - rather than behind each option.
+  // { run, count, kind: "save" | "share" }
+  const [sightLoneAlert, setSightLoneAlert] = useState(null);
   // One chooser serves the detail panel's Share, the features list's Add and the
   // list's Share: { title, options: [{ text, run }] }, or null when none is up.
   const [filterAlert, setFilterAlert] = useState(false);
@@ -2072,10 +2078,10 @@ export default function Map() {
         if (isEmbeddedRef.current) return;
         // While picking features to file, a click on the map is the other way
         // to tick one - no panel opens, and no fullscreen debounce either: this
-        // is a tick, and a second one simply unticks. A sight has no collection
-        // of its own, so it is not tickable and a click on it does nothing.
+        // is a tick, and a second one simply unticks. A sight ticks like
+        // anything else; off its path it travels as a marker.
         if (selectModeRef.current) {
-          if (!marker._sightPath) toggleAddSelectionRef.current?.(marker);
+          toggleAddSelectionRef.current?.(marker);
           return;
         }
         // Debounce so a second click within 300ms toggles fullscreen instead of opening details
@@ -5056,7 +5062,7 @@ export default function Map() {
 
       if (attribBtn) {
         const { consumeLongPress: attribLongPress } =
-          addMapControlTooltip(attribBtn, "Attribution & About", "above");
+          addMapControlTooltip(attribBtn, "About", "above");
         attribBtn.addEventListener("click", (e) => {
           // isTrusted tells a real press from the .click() closeAttrib() uses
           // to collapse the credits - without this, every dismissal elsewhere
@@ -7048,6 +7054,9 @@ export default function Map() {
     if (!marker) return;
     const data = collectMarker(marker, captureCamera());
     const baseName = marker._markerName || (marker._sightPath ? "sight" : "marker");
+    // isSight is carried because the scope's marker is the SERIALISED point,
+    // which no longer knows it came off a path - and that is exactly what the
+    // user has to be told before the file is written.
     setExportAlert({ data, scope: { type: "marker", marker: data.markers[0] }, baseName });
   };
 
@@ -7089,7 +7098,14 @@ export default function Map() {
   // dismissing - so the job waits in a ref and the format alert's own
   // onDidDismiss hands it over, the way the chooser hands over a choice.
   const pendingExportLossRef = useRef(null);
+  // Continue on the sight warning opens a chooser; one overlay cannot open
+  // another while it is still dismissing, so the choice waits here.
+  const pendingSightLoneRef = useRef(null);
 
+  // What the chosen FORMAT would lose: FIT dropping a path's sights, as
+  // SIGHTLESS_FORMATS says above. A sight going out on its own is not asked
+  // about here - that loss is the same in every format, so it is asked at the
+  // Share action instead, before any of this (see sightLoneAlert).
   const confirmExport = async (format) => {
     if (!exportAlert) return;
     const job = { ...exportAlert, format };
@@ -7098,7 +7114,7 @@ export default function Map() {
       : 0;
     setExportAlert(null);
     if (lost > 0) {
-      pendingExportLossRef.current = { ...job, lost };
+      pendingExportLossRef.current = { ...job, reason: "fit", lost };
       return;
     }
     await runExport(job);
@@ -8936,18 +8952,43 @@ export default function Map() {
     persistSavedFeatures();
   };
 
+  // Deleting the feature the panel is showing leaves the panel with nothing to
+  // show, so it has to go somewhere - and the one place that follows from the
+  // deletion is where the thing was LISTED. That is the same step Back takes,
+  // for the same reason: a sight is listed inside its path, everything else at
+  // the level of the collection it was filed in.
+  //  - the level is read from the deleted feature's own _collectionId rather
+  //    than from whatever the list happens to be showing: those are usually the
+  //    same, but the feature is the thing that was deleted, so it is the thing
+  //    that says where the answer is. openListAt also puts the list back where
+  //    it was scrolled.
+  //  - only when the list is OPEN behind the details, which is what "opened
+  //    from the list" means. A feature opened from the map has no list to go
+  //    back to, and conjuring one would be answering a question nobody asked:
+  //    there the panel just closes, as it always did.
+  //  - a sight whose path is going too (deleting the path takes its sights
+  //    with it) has no path to return to, so it falls through to the level.
   const handleFeatureDelete = () => {
     if (!selectedFeature) return;
-    if (selectedFeature.type === "path") {
-      const p = selectedFeature.path;
-      setSelectedFeature(null);
-      queueDelete(p, "path");
-    } else {
-      const m = selectedFeature.marker;
-      const type = m._sightPath ? "sight" : "marker";
-      setSelectedFeature(null);
-      queueDelete(m, type);
-    }
+    const isPath = selectedFeature.type === "path";
+    const target = isPath ? selectedFeature.path : selectedFeature.marker;
+    const sightPath = isPath ? null : target._sightPath;
+    // Decided before the delete runs, while the feature can still say where it
+    // lived.
+    const home = target?._collectionId ?? null;
+    const goBack = () => {
+      if (sightPath && !sightPath._pendingDelete) {
+        setSelectedFeature({ type: "path", path: sightPath });
+        return;
+      }
+      if (!showFeaturesListRef.current) {
+        setSelectedFeature(null);
+        return;
+      }
+      openListAt(home && collectionsRef.current.some((c) => c._id === home) ? home : null);
+    };
+    goBack();
+    queueDelete(target, isPath ? "path" : (sightPath ? "sight" : "marker"));
   };
 
   const handleFeatureDetachSight = (markerArg) => {
@@ -8984,6 +9025,9 @@ export default function Map() {
       setSelectedFeature({ type: "marker", marker: newMarker });
     }
     bumpFeaturesVersion();
+    // Handed back for the selection's Move, which files it in the destination:
+    // a sight picked without its path becomes exactly this marker.
+    return newMarker;
   };
 
   // A fresh trace is anchored to the path start; a resumed one picks up where it
@@ -9381,7 +9425,10 @@ export default function Map() {
   // Lights a feature on the map and returns what puts it out again. A path
   // lights whole — line, vertices and sights; a marker or a sight its own pin.
   // A folder has no map presence, so it lights nothing.
-  const glowFeature = (ref, glowClass) => {
+  // `includeSight` narrows which of a path's sights are lit with it - the
+  // selection's blue passes the ticks, so a sight un-ticked under a ticked path
+  // goes dark with its box. Left out everywhere else, where a path lights whole.
+  const glowFeature = (ref, glowClass, includeSight) => {
     const map = mapRef.current;
     if (!map || !ref || ref._isCollection) return () => {};
     const els = [];
@@ -9393,7 +9440,9 @@ export default function Map() {
         map.setPaintProperty(layerId, "line-opacity", 0.8);
       }
       ref.vertices.forEach((v) => els.push(v.marker.getElement()));
-      (ref.sights || []).forEach((sm) => els.push(sm.getElement()));
+      (ref.sights || []).forEach((sm) => {
+        if (!includeSight || includeSight(sm)) els.push(sm.getElement());
+      });
     } else {
       els.push(ref.getElement());
     }
@@ -9477,7 +9526,9 @@ export default function Map() {
     // glows nothing of its own (glowFeature says so), which is right: a folder
     // is not a thing on the map.
     if (selectMode) {
-      addSelection.forEach((ref) => cleanups.push(glowFeature(ref, "feature-glow-blue")));
+      addSelection.forEach((ref) => cleanups.push(
+        glowFeature(ref, "feature-glow-blue", (sm) => addSelection.has(sm)),
+      ));
       // Grey for the row being looked at - the one the pointer is on, and the
       // one the last click framed, which is the same thing said with the
       // camera. A ticked row is already blue, and one ref cannot be both, so
@@ -9747,15 +9798,27 @@ export default function Map() {
 
   // A folder stands for everything inside it: ticking one ticks its whole
   // subtree - sub-folders and features alike - which is also what makes those
-  // features glow wherever they are drawn. Sights are left out throughout;
-  // subtreeFeatures already skips them, a sight having no collection of its own.
+  // features glow wherever they are drawn. subtreeFeatures skips sights, a
+  // sight having no collection of its own, so each path hands over its own:
+  // a path stands for its sights the way a folder stands for its contents.
   const subtreeRefs = (collection) => [
     ...collectionSubtree(collection._id),
     ...(() => {
       const { markers, paths } = subtreeFeatures(collection._id);
-      return [...markers, ...paths];
+      return [...markers, ...paths, ...paths.flatMap((p) => p.sights || [])];
     })(),
   ];
+
+  // What a ticked thing would travel INSIDE, innermost first - the question
+  // both the un-tick cascade and topLevelPicks ask. A sight's innermost parent
+  // is its PATH, not a folder: ancestorCollections reads _collectionId, which a
+  // sight has not got, so without this a sight would look parentless and a
+  // ticked path would try to move its own sights out of itself.
+  const pickParents = (ref) => {
+    const sightPath = ref && !ref._isCollection ? ref._sightPath : null;
+    if (sightPath) return [sightPath, ...ancestorCollections(sightPath)];
+    return ancestorCollections(ref);
+  };
 
   // The folders a thing sits inside, innermost first.
   const ancestorCollections = (ref) => {
@@ -9774,30 +9837,62 @@ export default function Map() {
 
   // Can this be ticked at all? Said once, because three routes ask: a row's
   // Select action, a click on the feature out on the map, and Select all.
-  // Everything can, bar a SIGHT: it has no collection of its own and travels
-  // with its path, so there is nothing a bulk action could do to it alone.
-  const canTickForAdd = (ref) => {
-    if (!ref || !selectModeRef.current) return false;
-    if (!ref._isCollection && ref._sightPath) return false;
-    return true;
+  // Everything listed can, sights included: one picked without its path becomes
+  // a marker when it is moved or copied, which is the only thing a sight can
+  // honestly be once it is off its line.
+  const canTickForAdd = (ref) => !!ref && !!selectModeRef.current;
+
+  // What one tick reaches: a folder brings its subtree, a PATH brings its
+  // sights, and anything else is only itself - ticking a container means
+  // ticking what is in it. Said once, because a tick can be made two ways: the
+  // row's action, and the gesture that enters the mode on a row.
+  const tickGroup = (ref) => (ref._isCollection
+    ? subtreeRefs(ref)
+    : (ref.vertices ? [ref, ...(ref.sights || [])] : [ref]));
+
+  // A PATH with sights cycles through three states rather than toggling, because
+  // "the path and its sights" and "the path" are two different answers once a
+  // sight can be acted on by itself:
+  //    off  ->  the path and every sight on it  ->  the path alone  ->  off
+  // The middle state is the only way to say "this path, not its sights as items
+  // of their own", and it is the state a file is pruned to (see collectSelection).
+  // One box cannot show three states, so the LABEL says what the next press
+  // does; the path's box is ticked for both of the on states, and what tells
+  // them apart is the sights' own boxes going empty.
+  const pathTickState = (path, set) => {
+    if (!path?.vertices) return null;
+    const sights = path.sights || [];
+    if (!sights.length) return set.has(path) ? "on" : "off";
+    if (!set.has(path)) return "off";
+    return sights.some((sm) => set.has(sm)) ? "with-sights" : "path-only";
   };
 
   const toggleAddSelection = (ref) => {
     if (!canTickForAdd(ref)) return;
     setAddSelection((cur) => {
       const next = new Set(cur);
-      const wasOn = next.has(ref);
-      if (ref._isCollection) {
-        const refs = subtreeRefs(ref);
-        if (wasOn) refs.forEach((r) => next.delete(r));
-        else refs.forEach((r) => next.add(r));
-      } else if (wasOn) next.delete(ref);
-      else next.add(ref);
-      // Letting one thing go frees the folders it sits in: a ticked folder
-      // claims "all of this moves", and that stops being true the moment a
+      const state = pathTickState(ref, next);
+      if (state === "with-sights") {
+        // Middle step: the sights go, the path stays - so nothing above it is
+        // freed either, it still claims to travel.
+        (ref.sights || []).forEach((sm) => next.delete(sm));
+        return next;
+      }
+      const wasOn = state ? state !== "off" : next.has(ref);
+      const group = tickGroup(ref);
+      if (wasOn) group.forEach((r) => next.delete(r));
+      else group.forEach((r) => next.add(r));
+      // Letting one thing go frees the FOLDERS it sits in: a ticked folder
+      // claims "all of this travels", and that stops being true the moment a
       // piece of it is unticked. Its siblings keep their ticks and are then
-      // filed one by one instead.
-      if (wasOn) ancestorCollections(ref).forEach((c) => next.delete(c));
+      // acted on one by one.
+      // A SIGHT is the exception, and answers for itself alone: its path keeps
+      // its tick (and so do the folders above it), because the path carries the
+      // sight whatever the sight's own box says - un-ticking one is how a file
+      // is told to leave it out, not a way to drop the path the user aimed past.
+      if (wasOn && !(!ref._isCollection && ref._sightPath)) {
+        pickParents(ref).forEach((r) => next.delete(r));
+      }
       return next;
     });
   };
@@ -9806,12 +9901,7 @@ export default function Map() {
   // Whether the rows ON SCREEN are all ticked - "all" being what is in front
   // of the user, the list going a folder at a time. Sights do not count: they
   // cannot be ticked at all. An empty list is not "all ticked".
-  // canTickForAdd's rule, said against the STATE rather than selectModeRef:
-  // the ref catches up in an effect, so on the first render of the mode it
-  // would still read "not picking" and call every row untickable.
-  const listedTickable = selectMode
-    ? featuresListItems.filter((item) => item.ref._isCollection || !item.ref._sightPath)
-    : [];
+  const listedTickable = selectMode ? featuresListItems : [];
   const allListedTicked = listedTickable.length > 0
     && listedTickable.every((item) => addSelection.has(item.ref));
 
@@ -9826,7 +9916,7 @@ export default function Map() {
   const topLevelPicks = (() => {
     if (!selectMode) return [];
     return [...addSelection].filter(
-      (r) => !ancestorCollections(r).some((c) => addSelection.has(c)),
+      (r) => !pickParents(r).some((x) => addSelection.has(x)),
     );
   })();
 
@@ -9836,7 +9926,10 @@ export default function Map() {
   // nothing chosen would make the user press twice.
   const startSelectFeatures = (seed) => {
     setSelectMode(true);
-    setAddSelection(seed ? new Set([seed]) : new Set());
+    // The seed is ticked the way the row's own action would tick it, contents
+    // and all: entering the mode ON something should leave the same selection
+    // as entering it and then ticking that thing.
+    setAddSelection(seed ? new Set(tickGroup(seed)) : new Set());
     setSelectedFeatureListRef(null);
     setHoveredListRef(null);
   };
@@ -9860,15 +9953,17 @@ export default function Map() {
   requestLeaveSelectFeaturesRef.current = requestLeaveSelectFeatures;
 
   // Everything the list is showing right now, ticked - a folder bringing its
-  // whole subtree, as a folder ticked by hand does. Sights are not here: a
-  // sight has no collection of its own, it follows its path.
+  // whole subtree and a path its sights, as either does when ticked by hand.
   const selectAllListed = () => {
     setAddSelection((cur) => {
       const next = new Set(cur);
       for (const item of featuresListItems) {
         if (!canTickForAdd(item.ref)) continue;
         if (item.ref._isCollection) subtreeRefs(item.ref).forEach((r) => next.add(r));
-        else next.add(item.ref);
+        else {
+          next.add(item.ref);
+          (item.ref.sights || []).forEach((sm) => next.add(sm));
+        }
       }
       return next;
     });
@@ -9901,10 +9996,9 @@ export default function Map() {
       // A press on one of the row's own buttons belongs to the button, which
       // shows its tooltip on exactly this gesture.
       if (e.target?.closest?.("button")) return;
-      // Nothing to turn on: already picking, or a sight, which cannot be
-      // ticked at all - it has no collection of its own.
+      // Nothing to turn on: already picking.
       if (selectModeRef.current) return;
-      if (!ref || (!ref._isCollection && ref._sightPath)) return;
+      if (!ref) return;
       const st = rowPressRef.current;
       st.x = e.clientX;
       st.y = e.clientY;
@@ -9938,7 +10032,7 @@ export default function Map() {
       // A long press on a touch screen fires contextmenu too, and acting on it
       // would undo the tick the press has just made.
       if (lastPointerTypeRef.current !== "mouse") return;
-      if (!ref || (!ref._isCollection && ref._sightPath)) return;
+      if (!ref) return;
       if (selectModeRef.current) {
         toggleAddSelection(ref);
         return;
@@ -9982,9 +10076,23 @@ export default function Map() {
       if (!target) delete c._parentId;
       moved += 1;
     }
+    let detached = 0;
     for (const f of features) {
-      // A sight cannot be filed on its own; its path carries it.
-      if (f._sightPath) continue;
+      // A SIGHT cannot be filed anywhere as a sight - it lives on its path, at
+      // a position along it - so moving one without its path means detaching
+      // it: it becomes a marker where it stands and is filed like any other.
+      // Before the "already there" test below, because a sight has no
+      // _collectionId at all: at the root that test would read "nothing to do"
+      // although sight-to-marker is the whole point of the move.
+      if (f._sightPath) {
+        const m = handleFeatureDetachSight(f);
+        if (!m) continue;
+        if (target) m._collectionId = target;
+        else delete m._collectionId;
+        moved += 1;
+        detached += 1;
+        continue;
+      }
       if ((f._collectionId ?? null) === (target ?? null)) continue;
       if (target) f._collectionId = target;
       else delete f._collectionId;
@@ -10003,7 +10111,12 @@ export default function Map() {
     const tail = refused
       ? ` ${refused} could not be added to ${refused === 1 ? "itself" : "themselves"}.`
       : "";
-    showToast(`${moved} moved to ${targetName}.${tail}`, 3000);
+    // Said out loud: a sight that travelled alone is not a sight any more, and
+    // finding a marker where one expected a sight is worse than being told.
+    const note = detached
+      ? ` ${detached === 1 ? "A sight became a marker" : `${detached} sights became markers`}.`
+      : "";
+    showToast(`${moved} moved to ${targetName}.${tail}${note}`, 3000);
   };
 
   // Copy, rather than move: the originals stay where they are. A ticked folder
@@ -10016,6 +10129,7 @@ export default function Map() {
     const picks = topLevelPicks;
     const created = { collections: [], markers: [], paths: [] };
     let copied = 0;
+    let copiedSights = 0;
     for (const r of picks) {
       if (r._isCollection) {
         const out = duplicateCollection(r);
@@ -10035,8 +10149,11 @@ export default function Map() {
         copied += 1;
         continue;
       }
-      // A sight cannot be ticked (canTickForAdd), so only free markers and
-      // paths reach here.
+      // A SIGHT copies as a MARKER, and needs nothing special to do it:
+      // duplicateMarker runs the source through collectMarker, which writes a
+      // sight as a plain point, so what comes back is a free marker filed in
+      // the destination. The original stays on its path.
+      if (!r.vertices && r._sightPath) copiedSights += 1;
       const copy = r.vertices
         ? duplicatePath(r, target ?? null)
         : duplicateMarker(r, target ?? null);
@@ -10053,9 +10170,12 @@ export default function Map() {
       showToast("Nothing to copy.", 3000);
       return;
     }
+    const note = copiedSights
+      ? ` ${copiedSights === 1 ? "A sight was copied as a marker" : `${copiedSights} sights were copied as markers`}.`
+      : "";
     queueCreateUndo({
       ...created,
-      text: `${copied} copied to ${targetName}.`,
+      text: `${copied} copied to ${targetName}.${note}`,
       restore: null,
     });
   };
@@ -10069,10 +10189,34 @@ export default function Map() {
     const markers = [];
     const paths = [];
     const seen = new Set();
+    // A sight reaching this point is one ticked WITHOUT its path - a path's own
+    // sights are not top-level picks and travel inside it. collectScoped drops
+    // anything carrying a _sightPath, so it goes in as what it would become if
+    // it were moved: a marker where it stands, in its path's folder. The
+    // wrapper is the whole surface collectScoped reads, so the converter is
+    // untouched.
+    const asFreeMarker = (sight) => ({
+      getLngLat: () => sight.getLngLat(),
+      _markerName: sight._markerName,
+      _description: sight._description,
+      _collectionId: sight._sightPath?._collectionId ?? null,
+    });
+    // A path whose sights are not all ticked goes in as a COPY with the rest
+    // left out, so the file says what the ticks said. Only collectScoped reads
+    // it, and only by property, so a spread carries everything it needs - the
+    // stored path is untouched. Move and Copy cannot do this: a sight lives on
+    // its path and travels wherever the path goes.
+    const prunedPath = (path) => {
+      const sights = path.sights || [];
+      if (!sights.length) return path;
+      const kept = sights.filter((sm) => addSelection.has(sm));
+      return kept.length === sights.length ? path : { ...path, sights: kept };
+    };
     const take = (f) => {
       if (seen.has(f)) return;
       seen.add(f);
-      (f.vertices ? paths : markers).push(f);
+      if (f.vertices) paths.push(prunedPath(f));
+      else markers.push(f._sightPath ? asFreeMarker(f) : f);
     };
     for (const r of picks) {
       if (r._isCollection) {
@@ -10116,12 +10260,18 @@ export default function Map() {
     setExportAlert({ data, scope, baseName });
   };
 
+  // Sights ticked WITHOUT their path - a path's own sights are not picks of
+  // their own and travel inside it. Asked by both Save and Share, so counted
+  // once.
+  const lonePickedSights = () =>
+    topLevelPicks.filter((r) => !r._isCollection && r._sightPath).length;
+
   // Save asks WHAT to do, and says WHERE while asking: the folder the list is
   // showing right now, so the way to choose a destination is to walk there
-  // first. Delete and Discard are the ways out that keep nothing.
+  // first. Discard is the way out that keeps nothing.
   const openSaveSelectionChooser = () => {
     const { name } = saveTarget();
-    setChooser({
+    const openChooser = () => setChooser({
       title: "Save selection",
       options: [
         { text: `Move selection to ${name}`, run: handleSaveSelection },
@@ -10132,10 +10282,18 @@ export default function Map() {
         { text: "Discard selection", run: leaveSelectFeatures },
       ],
     });
+    // Both ways of filing turn such a sight into a marker, so the question
+    // comes before the choice between them.
+    const lone = lonePickedSights();
+    if (lone > 0) {
+      setSightLoneAlert({ run: openChooser, count: lone, kind: "save" });
+      return;
+    }
+    openChooser();
   };
 
   const openShareSelectionChooser = () => {
-    setChooser({
+    const openChooser = () => setChooser({
       title: "Share selection",
       options: [
         { text: "Copy link to selection", run: handleShareSelectionLink },
@@ -10143,6 +10301,12 @@ export default function Map() {
         { text: "Export selection to file", run: handleExportSelection },
       ],
     });
+    const lone = lonePickedSights();
+    if (lone > 0) {
+      setSightLoneAlert({ run: openChooser, count: lone, kind: "share" });
+      return;
+    }
+    openChooser();
   };
 
   // A newly added marker or path joins whichever collection the features list
@@ -13599,6 +13763,45 @@ export default function Map() {
           { text: "Close", role: "cancel" },
         ]}
       />
+      {/* Continue opens the Share chooser, which is another overlay, so the
+          choice is run from onDidDismiss rather than from the button - the same
+          discipline the chooser itself uses. */}
+      <IonAlert
+        isOpen={!!sightLoneAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => {
+          setSightLoneAlert(null);
+          const run = pendingSightLoneRef.current;
+          pendingSightLoneRef.current = null;
+          run?.();
+        }}
+        header={(() => {
+          const verb = sightLoneAlert?.kind === "save" ? "Save" : "Share";
+          return (sightLoneAlert?.count ?? 1) === 1
+            ? `${verb} sight as a marker without path`
+            : `${verb} sights as markers without path`;
+        })()}
+        message={(() => {
+          const n = sightLoneAlert?.count ?? 1;
+          const one = n === 1;
+          const subject = one
+            ? "A sight is a position along its path"
+            : `${n} of the selected sights have no path with them, and a sight is a position along its path`;
+          // Said in terms of what each road actually does with it: a file
+          // cannot describe a lone sight, and a collection cannot hold one.
+          const why = sightLoneAlert?.kind === "save"
+            ? `which no collection can hold on its own. ${one ? "It is moved or copied as a marker" : "They are moved or copied as markers"}`
+            : `which nothing it is shared or exported in can say about a feature on its own. ${one ? "It goes out as a marker" : "They go out as markers"}`;
+          return `${subject}, ${why} where ${one ? "it stands" : "they stand"}, without ${one ? "its path" : "their paths"}. Continue?`;
+        })()}
+        buttons={[
+          {
+            text: "Continue",
+            handler: () => { pendingSightLoneRef.current = sightLoneAlert?.run ?? null; },
+          },
+          { text: "Cancel", role: "cancel" },
+        ]}
+      />
       <IonAlert
         isOpen={!!exportLossAlert}
         cssClass={alertClass()}
@@ -14040,17 +14243,15 @@ export default function Map() {
                     : isSight ? pinOutline : locationOutline;
                   const selected = row.ref === selectedFeatureListRef;
                   // While picking, blue means TICKED - the one state the mode is
-                  // about. A sight is ticked by its PATH and never on its own:
-                  // it has no collection of its own and travels with the path,
-                  // so it turns blue with it and offers nothing of its own.
-                  const ticked = !!selectMode && (
-                    addSelection.has(row.ref)
-                    || (isSight && addSelection.has(row.ref._sightPath))
-                  );
-                  // Everything is tickable while picking, bar a sight - it has no
-                  // collection of its own. canTickForAdd says the same thing
-                  // for the map and for Select all.
-                  const tickable = !!selectMode && !isSight;
+                  // Said of the row itself, with no help from its path: a
+                  // sight under a ticked path reads empty once its own tick has
+                  // been taken off, which is the only place the path's middle
+                  // state can be seen.
+                  const ticked = !!selectMode && addSelection.has(row.ref);
+                  // Everything listed is tickable while picking, sights included.
+                  // canTickForAdd says the same thing for the map and for
+                  // Select all.
+                  const tickable = !!selectMode;
                   const rowBlue = selectMode ? ticked : selected;
                   // While picking, the first click frames the row rather than
                   // choosing it, and that has to show: grey, the colour the
@@ -14140,7 +14341,15 @@ export default function Map() {
                               pressing it does. */}
                           {tickable && (
                             <ActionIconButton
-                              label={ticked ? `Deselect ${row.type}` : `Select ${row.type}`}
+                              label={(() => {
+                                // A path's three states need three labels: the
+                                // box can only say whether the path itself is
+                                // ticked, so the words carry the rest.
+                                const st = pathTickState(row.ref, addSelection);
+                                if (st === "with-sights") return "Deselect sights";
+                                if (st === "path-only") return "Deselect path";
+                                return ticked ? `Deselect ${row.type}` : `Select ${row.type}`;
+                              })()}
                               onClick={(e) => { e.stopPropagation(); toggleAddSelection(row.ref); }}
                             >
                               <IonIcon icon={ticked ? checkboxOutline : squareOutline} />
@@ -14968,14 +15177,24 @@ export default function Map() {
                         that used to be here has gone. */}
                     <ActionIconButton
                       label={`Share ${featureNoun}`}
-                      onClick={() => setChooser({
-                        title: "Share",
-                        options: [
-                          { text: `Copy link to ${featureNoun}`, run: handleFeatureShare },
-                          { text: `Copy embed code for ${featureNoun}`, run: handleFeatureEmbed },
-                          { text: `Export ${featureNoun} to file`, run: handleFeatureExport },
-                        ],
-                      })}
+                      onClick={() => {
+                        const openChooser = () => setChooser({
+                          title: "Share",
+                          options: [
+                            { text: `Copy link to ${featureNoun}`, run: handleFeatureShare },
+                            { text: `Copy embed code for ${featureNoun}`, run: handleFeatureEmbed },
+                            { text: `Export ${featureNoun} to file`, run: handleFeatureExport },
+                          ],
+                        });
+                        // A sight leaves as a marker whichever of the three is
+                        // chosen, so the question belongs here - once - rather
+                        // than behind each of them.
+                        if (isSight) {
+                          setSightLoneAlert({ run: openChooser, kind: "share" });
+                          return;
+                        }
+                        openChooser();
+                      }}
                     >
                       <IonIcon icon={shareSocialOutline} />
                     </ActionIconButton>
