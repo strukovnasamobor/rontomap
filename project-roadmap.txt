@@ -300,6 +300,13 @@ FEATURES LIST PANEL
     - Add - ion-icon name="add-outline" - a chooser: New marker, New path, Record path,
       Import features, New collection. All of these are in the side menu too, which keeps them;
       the row is the quick route while you are looking at features
+      - NEW MARKER and NEW PATH both start at the centre of the VISIBLE area, not of the canvas:
+        with the panel up, the canvas centre can be behind it, and a feature placed there arrives
+        out of sight - asked for in front of the user and delivered underneath the sheet. With no
+        panel open the two centres are the same thing, so nothing changes
+        - New path starts WITH that first point rather than waiting for a click, which is what a
+          new marker does and what the user expects of its twin; the toast then asks for the next
+          point. Done still refuses a path of one point
       - there is no longer a "Create new feature collection" row at the foot of the list: the
         chooser's New collection does the same thing, filing into whatever folder is on screen
         (handleCreateCollection reads the open level itself, wherever it is called from)
@@ -422,7 +429,10 @@ FEATURES LIST PANEL
           (red) then Close - and only when something is ticked. Giving up moves nothing. Swiping
           the panel away drops the mode with it, there being no list left to pick from
         - however it ends, the list stays where it is: there is no folder the mode came from
-    - Sort by distance (asc/desc) - ion-icon name="radio-outline", distances are always measured from the map center
+    - Sort by distance (asc/desc) - ion-icon name="radio-outline", distances are measured from the
+      centre of the VISIBLE area - the part of the map in front of the user, the panel's half of it
+      being no use for judging what is near. Re-measured when the map moves AND when the sheet is
+      dragged to another level, which changes what is visible without moving the map at all
     - Sort by name (asc/desc) - ion-icon "text-outline"
     - Filter - ion-icon name="filter-outline" - one dialog in place of the four show/hide
       toggles that used to sit in this row: Markers, Sights, Paths with the four travel modes

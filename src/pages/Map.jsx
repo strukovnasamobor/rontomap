@@ -9221,9 +9221,12 @@ export default function Map() {
   const featuresListAll = useMemo(() => {
     const map = mapRef.current;
     if (!map) return [];
-    // Distance sort is always measured from the current map center; re-runs on
-    // moveend via mapCenterTick, so panning re-orders the list.
-    const ref = map.getCenter();
+    // Distance sort is measured from the centre of the VISIBLE area - the part
+    // of the map in front of the user, the panel's half of it being no use for
+    // judging what is near. Re-runs on moveend via mapCenterTick, so panning
+    // re-orders the list, and on sheetLevel, since dragging the sheet changes
+    // what is visible without moving the map at all.
+    const ref = getUnobstructedCenterLL();
     const refLat = ref.lat;
     const refLng = ref.lng;
     const items = [];
@@ -9383,7 +9386,7 @@ export default function Map() {
     const rows = items.flatMap((it) => (it.sights?.length ? [it, ...it.sights] : [it]));
     return field === "name" ? [...collectionRows, ...rows] : [...rows, ...collectionRows];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [featListFilter, featListSort, mapCenterTick, featuresVersion, openCollectionId]);
+  }, [featListFilter, featListSort, mapCenterTick, featuresVersion, openCollectionId, sheetLevel]);
 
   // The selection filter is applied HERE rather than inside the memo above, so
   // that ticking one thing does not rebuild the whole list; and it is applied
@@ -10353,11 +10356,16 @@ export default function Map() {
     setSelectedFeature({ type: "marker", marker: m });
   };
 
-  // The side menu has already closed any panel, so the details always open.
+  // "At the centre" means the centre of what can be SEEN, not of the canvas:
+  // with the list open the lower half of the map is behind the sheet (the left
+  // edge behind the sidebar in landscape), and a marker placed there arrives
+  // under the panel - asked for in front of the user and delivered out of
+  // sight. getUnobstructedCenterLL returns the plain centre when no panel is
+  // up, so nothing changes when nothing is in the way.
   const handleAddMarkerAtCenter = () => {
     const map = mapRef.current;
     if (!map) return;
-    const center = map.getCenter();
+    const center = getUnobstructedCenterLL();
     const m = createMarkerRef.current(center);
     fileInActiveCollection(m);
     saveNewMarker(m);
@@ -10371,7 +10379,10 @@ export default function Map() {
   const handleCreatePath = (opts) => {
     // Determine starting location and whether to auto-create the first vertex.
     // - From context menu (no opts): use mapClickMenu.lngLat and adopt the context dot as the start vertex.
-    // - From side menu (opts.noAutoVertex === true): no starting point — user must click the map.
+    // - With opts.overrideLngLat: start there. Both "New path" entries pass the
+    //   centre of the visible area, so a path begins where a new marker would.
+    // - With opts.noAutoVertex: no starting point at all, the user must click
+    //   the map. Nothing passes it any more; kept for a caller that wants it.
     const fromContextMenu = !opts || (!opts.noAutoVertex && !opts.overrideLngLat);
     let ll = null;
     let adoptedDot = null;
@@ -13865,7 +13876,7 @@ export default function Map() {
             <button onClick={handleAddMarkerAtCenter}>Add marker</button>
             <button onClick={() => {
               setIsSideMenuOpen(false);
-              handleCreatePath({ noAutoVertex: true });
+              handleCreatePath({ overrideLngLat: getUnobstructedCenterLL() });
             }}>Create path</button>
             {isRecordingTrack ? (
               <button onClick={() => { setIsSideMenuOpen(false); handleStopPathRecording(); }}>Stop path recording</button>
@@ -14168,7 +14179,7 @@ export default function Map() {
                   title: "Add",
                   options: [
                     { text: "New marker", run: handleAddMarkerAtCenter },
-                    { text: "New path", run: () => handleCreatePath({ noAutoVertex: true }) },
+                    { text: "New path", run: () => handleCreatePath({ overrideLngLat: getUnobstructedCenterLL() }) },
                     { text: "Record path", run: handleRecordPath },
                     { text: "Import features", run: handleImportFeatures },
                     { text: "New collection", run: handleCreateCollection },
