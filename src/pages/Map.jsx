@@ -8402,6 +8402,10 @@ export default function Map() {
   }, [collectionSubtree]);
 
   const persistSavedFeatures = useCallback(() => {
+    // An embed shows only what its URL and host commands put on the map; it
+    // must not write that into the saved features, which every other embed and
+    // the standalone app on the same storage would then restore.
+    if (isEmbeddedRef.current) return;
     try {
       const tagCollection = (entry, f) => {
         if (f._collectionId) entry.collectionId = f._collectionId;
@@ -8498,6 +8502,8 @@ export default function Map() {
   }, []);
 
   const hydrateSavedFeatures = useCallback(() => {
+    // Embeds never restore saved features - see persistSavedFeatures.
+    if (isEmbeddedRef.current) return;
     try {
       const raw = localStorage.getItem(SAVED_FEATURES_KEY);
       if (!raw) return;

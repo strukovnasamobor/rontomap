@@ -8,7 +8,8 @@ features (markers/sights and paths/tracks) by link or embeded code, for finding 
 UPGRADES
 - login 
   - sync features collection and features, trace records, offline regions and offline routing data
-  - person-circle-outline instead of info icon, in embedded mode leave info icon
+  - person-circle-outline and Guest before root folder, on click login options
+  - sharing collection with url and user can make changes
 - location sharing
 - public collection - button to make feature public, allow rating, comments, traced data, show public features (depending of zoom, ratings and traced data)
 
