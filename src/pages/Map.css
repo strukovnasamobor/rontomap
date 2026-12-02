@@ -2093,7 +2093,12 @@ textarea.rename-modal-input {
   gap: 12px;
 }
 
-/* Quiet by design: the message is the point, the × only has to be findable. */
+/* Quiet by design: the message is the point, the × only has to be findable.
+   Quiet in LOOK only - the box is held at 20px rather than hugging the icon,
+   because an ion-icon fetches its svg and has no size until it arrives, and a
+   button that is 4px wide for the first moments of a toast is untappable
+   exactly when the toast is new. The finger gets more than the eye: ::after
+   below widens the hit area without moving a pixel. */
 .toast-msg-close {
   background: transparent;
   border: none;
@@ -2101,11 +2106,29 @@ textarea.rename-modal-input {
   cursor: pointer;
   padding: 2px;
   margin-right: -6px;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
+  justify-content: center;
   font-size: 16px;
   flex-shrink: 0;
   border-radius: 4px;
+  position: relative;
+}
+
+/* 20dp is less than half the 48dp a finger is reckoned to need, so the hit
+   area is pushed out to ~36x44 while the × itself stays small. It grows least
+   on the left: the gap to Undo is 12px and taking all of it would turn misses
+   on Undo into dismissals, which is the one mistake with a cost. */
+.toast-msg-close::after {
+  content: "";
+  position: absolute;
+  top: -12px;
+  bottom: -12px;
+  left: -6px;
+  right: -10px;
 }
 
 .toast-msg-close:hover {

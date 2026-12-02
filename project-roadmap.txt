@@ -1,5 +1,5 @@
 CURRENT VERSION
-Ver. 2.0.0 (10)
+Ver. 2.0.1 (11)
 
 GOAL
 Free (no ads) and simple 3D map for orientation (online and offline), for navigation (online and offline only on Android), for creating and sharing map 
@@ -1008,9 +1008,22 @@ IMPORT/EXPORT FEATURES
       takes the whole tree with it. A folder whose parent is missing lands at the payload's top
       level rather than vanishing, the rule hydration already follows for a hand-edited blob
     - an embed builds no folders: there is no features list in one to show a tree in
-1) RontoJSON (.rontojson)
+1) RontoJSON (.ronto.json, written as application/json)
 - format like in Firestore database
-2) GeoJSON (.geojson)
+- the double extension is deliberate: Android resolves a file's type from its extension through a
+  fixed table that ".rontojson" is not in and never will be, so a file manager that looks the type
+  up itself (Samsung My Files) finds nothing, opens the file with an EMPTY type, and is told by the
+  system that no app on the phone can open it - with RontoMap installed and able to read it. No
+  intent filter can answer an empty type (tried: no mimeType, */*, and an empty mimeType; all three
+  fail on a device), so the fix is to end the name in ".json", which every file manager types as
+  application/json. Files saved earlier as ".rontojson" are still imported
+2) GeoJSON (.geo.json, written as application/geo+json)
+- ".geo.json" rather than ".geojson" for the reason given under RontoJSON above: Samsung My Files
+  cannot type ".geojson" either ("unsupported file type extension : geojson") and so cannot open
+  it, while anything ending in ".json" is typed application/json and opens. RFC 7946 gives ".json"
+  as the extension and ".geojson" only as a convention, so this stays within the spec. ".gpx" and
+  ".kml" keep their own extensions - the system knows those and corrects their type itself
+- files named ".geojson", from us before this or from anywhere else, are still imported
 - marker - Feature with Point geometry
 - path - Path (Feature with LineString geometry)
 - sight - link them through custom properties like {"pathId": "route-1"}
@@ -1018,6 +1031,9 @@ IMPORT/EXPORT FEATURES
 - marker - Waypoint (<wpt>)
 - path - Route (<rte, <rtept>), Track (<trk>, <trkseg>, <trkpt>)
 - sight - use naming conventions
+- a sight with NO name is written with no <name> element at all, in GPX and in KML alike. Inventing
+  one ("Sight on Path 1", "Sight") put a name on a feature the user had left unnamed, and it came
+  back as a real name on the next import - the name is optional in both formats
 4) KML (.kml)
 - marker - <Placemark> with a <Point> geometry
 - path - <Placemark> with a <LineString>)

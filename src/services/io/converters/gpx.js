@@ -210,7 +210,11 @@ export function fromRonto(data, scope) {
       for (const s of p.sights) {
         const [lng, lat] = interpolateSightPosition(p, s);
         lines.push(`  <wpt lat="${lat}" lon="${lng}">`);
-        lines.push(`    <name>${escapeXml(s.name || `Sight on ${p.name || p.id}`)}</name>`);
+        // No invented name for a nameless sight: <name> is optional in GPX
+        // (the same way a <rte> below omits it), and a file that says
+        // "Sight on Path 1" is putting a name on a feature the user left
+        // unnamed - which then comes back as a real name on the next import.
+        if (s.name) lines.push(`    <name>${escapeXml(s.name)}</name>`);
         if (s.description) lines.push(`    <desc>${escapeXml(s.description)}</desc>`);
         lines.push(`    <type>sight</type>`);
         lines.push(`    <extensions>`);

@@ -32,6 +32,16 @@
                 <data android:scheme="https" android:host="rontomap.web.app" />
             </intent-filter>
 
+            <!-- Opening an import file takes THREE filters, because a sender
+                 names the file in one of three ways and no single filter covers
+                 them. 1: by MIME TYPE. Most file managers pass on the type their
+                 provider recorded - our own exports are stored as
+                 application/octet-stream - and a documents-provider URI often
+                 carries no file name in its path at all
+                 ("content://...downloads.documents/document/msf:10190"), so the
+                 type is the only thing left to match on. No pathPattern here:
+                 Android tests paths ONLY when the filter also declares an
+                 authority, so patterns in this filter would never run. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -46,10 +56,58 @@
                 <data android:mimeType="application/vnd.ant.fit" />
                 <data android:mimeType="text/xml" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- 2: by FILE NAME, for a sender that names no type but does name
+                 the file. A filter declaring no mimeType matches intents whose
+                 type is null; android:host="*" is what brings the patterns to
+                 life, since Android tests paths only when an authority is
+                 declared, and without it this filter would claim EVERY untyped
+                 file open on the device. Patterns run against the DECODED path,
+                 so "/document/primary:Download/trip.rontojson" matches.
+                 NOTE this does NOT rescue Samsung My Files, which sends an
+                 EMPTY type - not a null one - and a URI with no file name in
+                 it: "(type : , data : content://media/external/file/10190)".
+                 An empty type is neither null nor a valid MIME type, so it
+                 matches no filter that can be written: not this one, not a
+                 */* one, not even an empty mimeType attribute (aapt drops it).
+                 All three were tried on a device. Nothing in this manifest can
+                 fix that route - the file has to reach us another way. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.ronto\\.json" />
                 <data android:pathPattern=".*\\.rontojson" />
                 <data android:pathPattern=".*\\.gpx" />
                 <data android:pathPattern=".*\\.kml" />
                 <data android:pathPattern=".*\\.fit" />
+                <data android:pathPattern=".*\\.geo\\.json" />
+                <data android:pathPattern=".*\\.geojson" />
+            </intent-filter>
+
+            <!-- 3: by file name again, for a sender that attaches a type we do
+                 not list - a browser download keeps the server's Content-Type,
+                 which for an unknown extension can be anything. The extension
+                 keeps this one scoped, so RontoMap is not offered for unrelated
+                 files. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.ronto\\.json" />
+                <data android:pathPattern=".*\\.rontojson" />
+                <data android:pathPattern=".*\\.gpx" />
+                <data android:pathPattern=".*\\.kml" />
+                <data android:pathPattern=".*\\.fit" />
+                <data android:pathPattern=".*\\.geo\\.json" />
                 <data android:pathPattern=".*\\.geojson" />
             </intent-filter>
 

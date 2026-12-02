@@ -30,7 +30,11 @@ const exporters = {
 };
 
 const MIME_TYPES = {
-  rontoJson: "application/octet-stream",
+  // application/json, not octet-stream: this is what the phone records in
+  // MediaStore when the file is saved, and what a file manager hands on when
+  // the file is opened or shared. A type nothing recognises is how a file ends
+  // up unopenable (see EXTENSIONS below).
+  rontoJson: "application/json",
   geoJson: "application/geo+json",
   gpx: "application/gpx+xml",
   kml: "application/vnd.google-earth.kml+xml",
@@ -38,8 +42,25 @@ const MIME_TYPES = {
 };
 
 const EXTENSIONS = {
-  rontoJson: ".rontojson",
-  geoJson: ".geojson",
+  // ".ronto.json", not ".rontojson": Android resolves a file's type from its
+  // extension through a fixed table, and ".rontojson" is not in it and never
+  // will be. Samsung My Files then sends its open intent with an EMPTY type
+  // ("unsupported file type extension : rontojson, mimeType :"), which matches
+  // no intent filter that can be written, and the phone answers "no app can
+  // open this file type" - with RontoMap installed and able to read it.
+  // Ending in ".json" is typed as application/json by every file manager, and
+  // the "ronto" still says whose file it is. Files already saved as
+  // ".rontojson" keep importing (see detect.js).
+  rontoJson: ".ronto.json",
+  // ".geo.json" for the same reason, confirmed on a phone: Samsung My Files
+  // answers ".geojson" with "unsupported file type extension : geojson,
+  // mimeType :" and then cannot open it, while ".json" is typed
+  // application/json and opens. RFC 7946 names ".json" as GeoJSON's extension
+  // and ".geojson" only as a convention, so this stays within the spec, and
+  // the file still says what it is. The MIME we write is unchanged and still
+  // application/geo+json. ".gpx" and ".kml" are left alone: the system knows
+  // them (it corrects .gpx to application/gpx+xml by itself).
+  geoJson: ".geo.json",
   gpx: ".gpx",
   kml: ".kml",
   fit: ".fit",

@@ -245,7 +245,9 @@ export function fromRonto(data, scope) {
       for (const s of p.sights) {
         const [lng, lat] = interpolateSightPosition(p, s);
         lines.push(`  <Placemark>`);
-        lines.push(`    <name>${escapeXml(s.name || "Sight")}</name>`);
+        // Nameless stays nameless - see the same point in gpx.js. <name> is
+        // optional in KML too.
+        if (s.name) lines.push(`    <name>${escapeXml(s.name)}</name>`);
         if (s.description) lines.push(`    <description>${escapeXml(s.description)}</description>`);
         lines.push(`    <styleUrl>#sight-style</styleUrl>`);
         lines.push(`    <ExtendedData>`);

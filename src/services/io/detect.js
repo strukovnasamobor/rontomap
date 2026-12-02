@@ -1,7 +1,13 @@
 /** @typedef {import('./types').FormatId} FormatId */
 
 const EXTENSION_MAP = {
+  // Our own files are written as ".ronto.json" now; ".rontojson" is what they
+  // were called before that and is read for as long as anyone still has one.
+  ".ronto.json": "rontoJson",
   ".rontojson": "rontoJson",
+  // ".geojson" is what everyone else writes and what we wrote before, so it is
+  // read for good; ".geo.json" is what we write now (see index.js).
+  ".geo.json": "geoJson",
   ".geojson": "geoJson",
   ".gpx": "gpx",
   ".kml": "kml",
@@ -15,6 +21,13 @@ const EXTENSION_MAP = {
  * @returns {FormatId|null}
  */
 export function detectFormat(fileName, content) {
+  const lower = fileName.toLowerCase();
+  // Double extension first: lastIndexOf(".") sees only ".json" in
+  // "trip.ronto.json", which would send it round the sniffing path below -
+  // right answer, slower, and wrong for a file holding only collections.
+  if (lower.endsWith(".ronto.json")) return "rontoJson";
+  if (lower.endsWith(".geo.json")) return "geoJson";
+
   const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
 
   // Known non-JSON extensions
