@@ -97,6 +97,11 @@
  * @property {boolean} [hidden]
  * @property {string} [description]
  * @property {number} [createdAt]
+ * @property {{kind: "link"|"file", label: string, returnTo?: string}} [openedSource] -
+ *   blob only: marks the one root folder holding a link or file the app was
+ *   opened with, shown in place of the root until it is imported, discarded or
+ *   the next one replaces it. returnTo is the folder id that was open before,
+ *   which "Discard and return" goes back to
  */
 
 /**

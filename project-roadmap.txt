@@ -333,6 +333,26 @@ FEATURES LIST PANEL
             all (empty box, ion-icon name="square-outline"); once they all are it offers to clear
             the WHOLE selection, wherever it was made (ticked box, "checkbox-outline"). The icon
             shows the state, the label says the action
+          - DELETE SELECTED - ion-icon name="trash-outline" - takes the slot Filter holds in
+            the ordinary list, the one nearest the way out, because it is the only action here
+            that unticking something cannot take back. Greyed and inert while nothing is ticked,
+            like Save and Share. It takes that slot outright - there is no Filter in this mode -
+            so the row stays seven wide, as the ordinary list's does
+            - it takes the TOPMOST picks and everything under them: a ticked folder goes with its
+              whole subtree, a ticked path with its sights, a sight ticked without its path on
+              its own. Always cascading - ticking a folder in this mode ticks everything in it,
+              so the ticks have already said the contents go, and there is no keep/delete
+              question to ask
+            - it ASKS once, under the heading "Delete selected", and only when a picked folder
+              is not empty - the same trigger the row's own Delete uses. The message names the
+              whole damage ("This deletes 1 collection and 2 features"). A selection of plain features goes on the undo toast
+              alone, the same as deleting one of them from its row
+            - ONE undo for the lot, on the usual single slot and the usual five seconds: the
+              toast names what went and Undo brings back every folder, feature and sight of it
+            - standing INSIDE something that goes: at commit the list falls back to the nearest
+              level that survived, which may be several up if a whole branch was ticked
+            - the mode stays on with nothing ticked; what was ticked is gone, and the toolbar
+              greys itself out again
           - the last slot follows the ordinary list: inside a folder it is the back arrow, walking
             up a level WITHOUT leaving the mode; only at the root is it Close, which asks
         - SAVE is a chooser, naming the folder the list is showing AT THAT MOMENT - walk to the
@@ -347,9 +367,10 @@ FEATURES LIST PANEL
             are. A ticked folder is copied whole, sub-folders and contents included, and the copy
             is named against its new home. One undo covers the lot
           - Discard selection - leaves the mode, moving nothing
-          - there is deliberately NO Delete here: this chooser is about filing what is ticked, and
-            a destructive action does not belong among the ways to file. Deleting stays the row's
-            own side action, one thing at a time
+          - there is deliberately NO Delete here: this chooser is about filing what is ticked,
+            and a destructive action does not belong among the ways to file. Deleting a selection
+            is its own button in the row above, where it can be seen and greyed, rather than
+            hidden one press deep among the ways to keep things
         - SHARE SELECTED is the same three ways out the detail panel offers, pointed at the
           selection: Copy link to selection, Copy embed code for selection, Export selection to
           file. The payload is every ticked feature plus every ticked folder's whole subtree and
@@ -435,16 +456,20 @@ FEATURES LIST PANEL
       dragged to another level, which changes what is visible without moving the map at all
     - Sort by name (asc/desc) - ion-icon "text-outline"
     - Filter - ion-icon name="filter-outline" - one dialog in place of the four show/hide
-      toggles that used to sit in this row: Markers, Sights, Paths with the four travel modes
-      (Free/Foot/Bike/Car - the icon each path row already shows) NESTED and indented under it,
-      and Hidden features. Cancel discards, Apply commits
-      - while PICKING, two more rows under a hairline: Selected and Unselected. With a hundred
-        rows ticked across a tree, "what have I got" and "what is left" are the two questions a
-        list of ticks raises and cannot otherwise answer; turning both off lists nothing, which is
-        what it says. They are offered only in selection mode - outside it nothing is ticked and
-        they would filter nothing - so the icon tints for them only there
-      - and they filter the LIST alone, never the map: the map is how more things are found to
-        tick, and emptying it mid-pick would take that route away
+      toggles that used to sit in this row, read in groups. Cancel discards, Apply commits
+      - the KINDS, which say what may appear at all: Markers, Sights, Paths with the four travel
+        modes (Free/Foot/Bike/Car - the icon each path row already shows) NESTED and indented
+        under it, and Collections. Folders were the one kind that could not be filtered out;
+        their row is list-only, nothing drawing a folder on the map
+      - under a hairline, the STATE a thing is in, as a PAIR: Hidden and Unhidden. One row could
+        only ever add the hidden ones to the visible ones and never ask for them on their own -
+        the same shape as Selected / Unselected below, and turning both off lists nothing, which
+        is what it says
+      - neither of those two reaches the map: a hidden feature is never drawn, whatever the rows
+        say. Hiding is about listing
+      - there is no Filter while PICKING: selection mode spends that slot on Delete selected,
+        and the dialog cannot be opened from there at all. Whatever was set here stays set and
+        goes on filtering the list while picking; it just cannot be changed without leaving
       - the OFFLINE rows - Base map, Offline regions, Hidden regions - are not here: they are
         offered in the offline maps panel, which lists the things they govern. That panel shows
         BOTH sets, under a hairline, the features behind it being drawn all the same; this row's

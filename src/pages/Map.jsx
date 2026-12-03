@@ -51,6 +51,8 @@ import {
   saveOutline,
   checkboxOutline,
   squareOutline,
+  linkOutline,
+  documentOutline,
 } from "ionicons/icons";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDoubleTap } from "use-double-tap";
@@ -388,7 +390,9 @@ const deserializeSnappedSegments = (segments) =>
 // IonAlert's focus-trap was reliably stealing focus from the input on
 // Chrome and Android; a plain React-controlled modal with a ref'd <input>
 // gives us guaranteed focus + text-selection + soft-keyboard behavior.
-function RenameModal({ isOpen, title, initialValue, onCancel, onClear, onSave, isDark, placeholder, multiline, maxLength }) {
+// clearsField: Clear only empties the field and keeps the dialog open, for a
+// prompt where an empty answer means nothing (a pasted link), not "no name".
+function RenameModal({ isOpen, title, initialValue, onCancel, onClear, onSave, isDark, placeholder, multiline, maxLength, clearsField }) {
   const inputRef = useRef(null);
   const [charCount, setCharCount] = useState(0);
   const [centerY, setCenterY] = useState(null);
@@ -526,8 +530,22 @@ function RenameModal({ isOpen, title, initialValue, onCancel, onClear, onSave, i
           <button type="button" className="rename-modal-button" onClick={onCancel}>
             Close
           </button>
-          {onClear && (
-            <button type="button" className="rename-modal-button" onClick={onClear}>
+          {(onClear || clearsField) && (
+            <button
+              type="button"
+              className="rename-modal-button"
+              onClick={() => {
+                if (!clearsField) {
+                  onClear();
+                  return;
+                }
+                const input = inputRef.current;
+                if (!input) return;
+                input.value = "";
+                setCharCount(0);
+                input.focus({ preventScroll: true });
+              }}
+            >
               Clear
             </button>
           )}
@@ -562,7 +580,7 @@ const PATH_MODES = [
   { key: "car", label: "Car" },
 ];
 
-function FilterModal({ isOpen, isDark, value, showOfflineRows, showPickRows, onCancel, onApply }) {
+function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply }) {
   const [draft, setDraft] = useState(value);
 
   // Re-seed whenever it opens, so a cancelled edit never leaks into the next one.
@@ -646,31 +664,29 @@ function FilterModal({ isOpen, isDark, value, showOfflineRows, showPickRows, onC
             onToggle={() => toggleMode(m.key)}
           />
         ))}
+        {/* Folders close the list of KINDS - the rows that say what may appear
+            at all - rather than joining the hidden pair below, which is about
+            the state a thing is in. */}
         <Row
-          label="Hidden features"
+          label="Collections"
+          state={draft.collections ? "on" : "off"}
+          onToggle={() => setDraft((d) => ({ ...d, collections: !d.collections }))}
+        />
+        {/* Hidden and unhidden, as a pair and behind their own line: the same
+            shape as Selected / Unselected below, and for the same reason -
+            either state can be asked for alone. Both off lists nothing, which
+            is a legitimate (if brief) answer rather than a case to prevent. */}
+        <div className="filter-modal-sep" />
+        <Row
+          label="Hidden"
           state={draft.hidden ? "on" : "off"}
           onToggle={() => setDraft((d) => ({ ...d, hidden: !d.hidden }))}
         />
-        {/* While picking, the two questions a list of ticks raises - "what have
-            I got" and "what is left" - are the two rows below. Offered only
-            while picking, since outside it nothing is ticked and they would
-            filter nothing. They act on the LIST only, never on the map: the
-            map is how more things are found to tick. */}
-        {showPickRows && (
-          <>
-            <div className="filter-modal-sep" />
-            <Row
-              label="Selected"
-              state={draft.picked ? "on" : "off"}
-              onToggle={() => setDraft((d) => ({ ...d, picked: !d.picked }))}
-            />
-            <Row
-              label="Unselected"
-              state={draft.unpicked ? "on" : "off"}
-              onToggle={() => setDraft((d) => ({ ...d, unpicked: !d.unpicked }))}
-            />
-          </>
-        )}
+        <Row
+          label="Unhidden"
+          state={draft.unhidden ? "on" : "off"}
+          onToggle={() => setDraft((d) => ({ ...d, unhidden: !d.unhidden }))}
+        />
         {/* The offline rows govern the offline panel's list and the rectangles
             it draws, so they are offered THERE - in the panel that lists
             offline maps - and nowhere else. That panel shows both sets, the
@@ -989,12 +1005,15 @@ export default function Map() {
   // row's icon. pathDisplayMode returns null for a free path, so null reads as
   // "free" wherever this is tested.
   const [featListFilter, setFeatListFilter] = useState({
-    markers: true, sights: true, paths: true, hidden: true,
+    markers: true, sights: true, paths: true,
+    // Folders are a kind of row like any other, and the one kind that could
+    // not be filtered out. List only - nothing draws a folder on the map.
+    collections: true,
+    // Hidden and unhidden are two questions, not one: "hidden" alone could
+    // only ever add the hidden ones to the visible ones, never ask for them
+    // on their own. Both on is everything, which is where it starts.
+    hidden: true, unhidden: true,
     modes: { free: true, foot: true, bike: true, car: true },
-    // The selection half, offered only while picking: with a hundred rows
-    // ticked across a tree, "what have I got" and "what is left" are the two
-    // questions the list cannot otherwise answer.
-    picked: true, unpicked: true,
     // The offline half of the same dialog: the base map row, the region rows
     // and whether regions hidden one by one are listed at all.
     baseMap: true, regions: true, hiddenRegions: true,
@@ -1005,7 +1024,9 @@ export default function Map() {
   // only for rows the dialog it opens actually offers.
   const featuresFiltered =
     !featListFilter.markers || !featListFilter.sights || !featListFilter.paths
-    || !featListFilter.hidden || Object.values(featListFilter.modes).some((v) => !v);
+    || !featListFilter.collections
+    || !featListFilter.hidden || !featListFilter.unhidden
+    || Object.values(featListFilter.modes).some((v) => !v);
   const offlineFiltered =
     !featListFilter.baseMap || !featListFilter.regions || !featListFilter.hiddenRegions;
   const featListFiltered = featuresFiltered || offlineFiltered;
@@ -1141,6 +1162,10 @@ export default function Map() {
   const [deleteAllAlert, setDeleteAllAlert] = useState(false);
   // { collection, count } — only opened for a collection that has members.
   const [deleteCollectionAlert, setDeleteCollectionAlert] = useState(null);
+  // Deleting a whole selection, when it carries a folder that is not empty:
+  // holds the victims already gathered, so the answer acts on exactly what the
+  // question described. { members, folders }
+  const [deleteSelectionAlert, setDeleteSelectionAlert] = useState(null);
   // { collection, count, folders } — the "you seem to be clearing this folder
   // out" offer, raised by the run counter below rather than by any one button.
   const [deleteContentsAlert, setDeleteContentsAlert] = useState(null);
@@ -1295,9 +1320,14 @@ export default function Map() {
   // { run, count, kind: "save" | "share" }
   const [sightLoneAlert, setSightLoneAlert] = useState(null);
   // One chooser serves the detail panel's Share, the features list's Add and the
-  // list's Share: { title, options: [{ text, run }] }, or null when none is up.
+  // list's Share: { title, options: [{ text, run }], cancelText? }, or null
+  // when none is up. cancelText renames the "Close" button.
   const [filterAlert, setFilterAlert] = useState(false);
   const [chooser, setChooser] = useState(null);
+  // The folder-name prompt of an opened link or file's "Save in folder".
+  const [importFolderAlert, setImportFolderAlert] = useState(false);
+  // The link prompt of the Add menu's "Import features by link".
+  const [importLinkAlert, setImportLinkAlert] = useState(false);
   // The chosen action, run only once the chooser has CLOSED. Most choices open
   // an overlay of their own - a file picker, the naming modal, the export
   // format alert - and two must never be up at once.
@@ -5449,10 +5479,16 @@ export default function Map() {
         if (result.pathCount > 0) parts.push(`${result.pathCount} path${result.pathCount > 1 ? "s" : ""}`);
         let msg = `Imported ${parts.join(", ")}.`;
         if (result.skipped > 0) msg += ` ${result.skipped} feature${result.skipped > 1 ? "s" : ""} skipped.`;
+        // An opened file is looked at before it is kept: it replaces whatever
+        // link or file was open, and the user's own features stay out of view
+        // until it is imported from the list.
         const diff = captureImportDiff(beforeM, beforeP);
-        queueImportUndo({ ...diff, lockToggled: false, text: msg,
+        fileIntoOpenedSource({
+          ...diff,
           collections: result.collections || [],
-          collection: diff.markers.length + diff.paths.length > 0 ? createImportCollection() : null });
+          source: openSourceCollection({ kind: "file", label: name }),
+          text: msg,
+        });
       } catch (e) {
         showToast(e.message, 3000);
       }
@@ -6996,6 +7032,28 @@ export default function Map() {
     }
   };
 
+  // The Add menu's "Import features by link": a pasted share link is imported
+  // the way a file from the menu is - saved at once in its own folder, with
+  // Undo - not opened in the Link view an app-opening link gets.
+  const handleImportByLink = (text) => {
+    let url;
+    try {
+      url = new URL((text || "").trim());
+    } catch {
+      showToast("Not a valid link.", 3000);
+      return;
+    }
+    if (!url.search && !url.hash) {
+      showToast("This link has no features.", 3000);
+      return;
+    }
+    if (isPathModeRef.current || isRecordingTrackRef.current || isNavigationModeRef.current) {
+      showToast("Finish what you're doing first.", 3000);
+      return;
+    }
+    importFromLinkRef.current?.({ search: url.search, hash: url.hash, mode: "runtime", target: "save" });
+  };
+
   // What the features list's Share and Export act on: the whole map at the
   // root, and the open folder's WHOLE SUBTREE inside one - sub-folders and
   // their features included, since a folder means its contents. The filter is
@@ -7230,6 +7288,35 @@ export default function Map() {
     bumpFeaturesVersion();
   };
 
+  // "Delete everything ticked." Neither of the two above fits: deleting a
+  // collection has one folder at its root and deleting contents keeps one,
+  // while a selection has no single target at all - only a flat set of folders
+  // and a flat set of features, gathered from wherever in the tree they were
+  // ticked. Paths before markers for the usual reason: performDeletePath pulls
+  // the path's sights out of markersRef, so a sight deleted first would be
+  // deleted twice.
+  const performDeleteSelection = (pending) => {
+    const { members = [], folders = [] } = pending;
+    const doomedIds = new Set(folders.map((c) => c._id));
+    // Worked out BEFORE the folders leave collectionsRef: afterwards the chain
+    // up from where the user is standing cannot be walked any more.
+    const openId = openCollectionIdRef.current ?? null;
+    let fallback = openId;
+    if (openId && doomedIds.has(openId)) {
+      const surviving = collectionPath(openId).filter((c) => !doomedIds.has(c._id));
+      fallback = surviving.length ? surviving[surviving.length - 1]._id : null;
+    }
+    members.forEach((f) => { delete f._pendingDelete; });
+    members.filter((f) => f.vertices).forEach((pp) => performDeletePath(pp));
+    members.filter((f) => !f.vertices).forEach((m) => performDeleteMarker(m));
+    folders.forEach((c) => { delete c._pendingDelete; });
+    const doomed = new Set(folders);
+    collectionsRef.current = collectionsRef.current.filter((c) => !doomed.has(c));
+    if (fallback !== openId) setOpenCollectionId(fallback);
+    persistSavedFeaturesRef.current?.();
+    bumpFeaturesVersion();
+  };
+
   const commitPendingDelete = () => {
     const pending = pendingDeleteRef.current;
     if (!pending) return;
@@ -7238,6 +7325,7 @@ export default function Map() {
     delete pending.target._pendingDelete;
     if (pending.type === "collection") performDeleteCollection(pending);
     else if (pending.type === "contents") performDeleteContents(pending);
+    else if (pending.type === "selection") performDeleteSelection(pending);
     else if (pending.type === "path") performDeletePath(pending.target);
     // "sights" acts on the path's sights, never on the path: the members are
     // the victims. performDeleteMarker also strips each from path.sights.
@@ -7260,7 +7348,7 @@ export default function Map() {
     if (pending.type === "sights") {
       pending.members.forEach((m) => { delete m._pendingDelete; });
     }
-    if (pending.type === "contents") {
+    if (pending.type === "contents" || pending.type === "selection") {
       pending.members.forEach((f) => { delete f._pendingDelete; });
       (pending.folders || []).forEach((c) => { delete c._pendingDelete; });
       // The pending state reads as deleted to persistSavedFeatures, so an
@@ -7323,6 +7411,17 @@ export default function Map() {
       members.forEach((f) => { f._pendingDelete = true; });
       folders.forEach((c) => { c._pendingDelete = true; });
     }
+    if (type === "selection") {
+      // There is no one victim, so the caller passes a stand-in as the target
+      // purely to give the shared machinery something to flag, and hands the
+      // real victims in opts. Already gathered and de-duplicated by
+      // selectionVictims - this only has to mark them.
+      delete target._pendingDelete;
+      folders = (opts.folders || []).filter((c) => !c._pendingDelete);
+      members = (opts.members || []).filter((f) => !f._pendingDelete);
+      members.forEach((f) => { f._pendingDelete = true; });
+      folders.forEach((c) => { c._pendingDelete = true; });
+    }
     if (type === "collection") {
       if (opts.cascade) {
         // The whole subtree: hiding and deleting both mean "everything beneath
@@ -7368,6 +7467,12 @@ export default function Map() {
       : type === "sights" ? `${members.length} sight${members.length === 1 ? "" : "s"}`
       : type === "collection" ? "Collection"
       : type === "contents" ? "Collection contents"
+      // The toast names what actually went, which for a selection is the only
+      // way to say it: "Selection" would be true of one marker and of a tree.
+      : type === "selection" ? [
+        folders.length ? `${folders.length} collection${folders.length === 1 ? "" : "s"}` : null,
+        members.length ? `${members.length} feature${members.length === 1 ? "" : "s"}` : null,
+      ].filter(Boolean).join(" and ")
       : "Marker";
     // ms = 0: the pending-delete timer above owns this toast's lifetime, but it
     // still has to cancel any auto-clear left over from an earlier message.
@@ -7536,15 +7641,12 @@ export default function Map() {
     // menu and file imports, and the toast only has room for one.
     if (pendingImportRef.current) commitPendingImport();
     const token = Symbol("undoImport");
-    // No UNDO_MS timer, unlike every other undoable action: an import's toast
-    // names what arrived and is meant to stay readable, so it lives until the
-    // user dismisses it and the Undo lives exactly as long. dismissToast is
-    // what commits it.
-    //
-    // The cost, accepted deliberately: the payload holds the imported features
-    // for as long as the toast is up, so an Undo pressed long after the import
-    // still removes them - including any renaming or sights added since.
-    pendingImportRef.current = { markers, paths, lockToggled, timerId: null, token, collection, collections };
+    // The same UNDO_MS grace period as every other undoable action: the toast
+    // goes by itself, and the Undo with it. Dismissing it early commits too.
+    const timerId = setTimeout(() => {
+      if (pendingImportRef.current?.token === token) commitPendingImportRef.current?.();
+    }, UNDO_MS);
+    pendingImportRef.current = { markers, paths, lockToggled, timerId, token, collection, collections };
     // The import is stored as it lands — there is nothing to confirm, only
     // something to take back. Filed in its own folder first, so the whole
     // import can be found and removed as a unit.
@@ -7578,7 +7680,7 @@ export default function Map() {
       text,
       action: { label: "Undo", onClick: undoPendingImport },
       __undo: token,
-    }, 0);
+    }, UNDO_MS);
   };
 
   /**
@@ -7597,7 +7699,10 @@ export default function Map() {
    * @param {string} hash    raw, still percent-encoded fragment ("#x" or "x")
    * @param {"boot"|"runtime"} mode
    */
-  const importFromLink = ({ search = "", hash = "", mode = "boot" }) => {
+  // target "source": the link opens in the Link view (the app was opened with
+  // it). target "save": it is saved at once in an import folder with Undo (the
+  // Add menu's "Import features by link").
+  const importFromLink = ({ search = "", hash = "", mode = "boot", target = "source" }) => {
     const link = makeLinkSource(search, hash);
     const createMarker = createMarkerRef.current;
     if (!createMarker || !mapRef.current) return;
@@ -7662,12 +7767,16 @@ export default function Map() {
       const timer = setTimeout(finish, 10000);
     };
 
-    // One link is one import, however many of marker / path / collection it
-    // carries, so its branches share a folder. Created on first use, so a link
-    // that turns out to carry nothing leaves no empty folder behind.
+    // One link is one opened source, however many of marker / path / collection
+    // it carries, so its branches share it. Created on first use, so a link
+    // that turns out to carry nothing leaves whatever was open alone.
     let linkCollection = null;
     const getLinkCollection = () => {
-      if (!linkCollection) linkCollection = createImportCollection();
+      if (!linkCollection) {
+        linkCollection = target === "save"
+          ? createImportCollection()
+          : openSourceCollection({ kind: "link", label: "Link" });
+      }
       return linkCollection;
     };
 
@@ -7681,14 +7790,20 @@ export default function Map() {
       syncLabelsNow();
       if (isEmbeddedRef.current) return;
       const diff = captureImportDiff(beforeM, beforeP);
-      const hasFeatures = diff.markers.length + diff.paths.length > 0;
-      queueImportUndo({
-        ...diff,
-        lockToggled: !wasLocked,
-        text,
-        collections,
-        collection: hasFeatures ? getLinkCollection() : null,
-      });
+      if (target === "save") {
+        const hasFeatures = diff.markers.length + diff.paths.length > 0;
+        queueImportUndo({
+          ...diff,
+          lockToggled: !wasLocked,
+          text,
+          collections,
+          collection: hasFeatures ? getLinkCollection() : null,
+        });
+        return;
+      }
+      // A link that brought nothing leaves whatever was open where it was.
+      if (diff.markers.length + diff.paths.length === 0 && !collections.length) return;
+      fileIntoOpenedSource({ ...diff, collections, source: getLinkCollection(), text });
     };
 
     if (mode === "runtime") flyToLinkCamera(link);
@@ -8019,17 +8134,178 @@ export default function Map() {
   };
 
   const createImportCollection = () => {
+    // While a link or file is open, the root is out of view, so the import's
+    // folder goes inside the opened source and travels with it.
+    const parentId = getOpenedSource()?._id ?? null;
     const collection = {
       _id: generateFeatureId(),
       name: uniqueName(
         `Imported on ${formatDateYMD(new Date())}`,
-        childCollections(null).map((c) => c.name || ""),
+        childCollections(parentId).map((c) => c.name || ""),
       ),
       _isCollection: true,
       createdAt: Date.now(),
+      ...(parentId ? { _parentId: parentId } : {}),
     };
     collectionsRef.current.push(collection);
     return collection;
+  };
+
+  // === Opened source (a link or file the app was opened with) ===
+  //
+  // What a link or an opened file carries is looked at before it is kept. It
+  // lives in one root collection marked _openedSource, and the features list
+  // stands inside it in place of the root: the list and the map only show the
+  // folder being stood in, so the user's own features are out of view until
+  // the source is imported. It is saved with everything else, so it survives a
+  // reload, and the next link or file replaces it.
+  const getOpenedSource = () =>
+    collectionsRef.current.find((c) => c._openedSource && !c._pendingDelete) || null;
+
+  // Replaces whatever source is open with a new, empty one.
+  const openSourceCollection = ({ kind, label }) => {
+    const old = getOpenedSource();
+    // Where "Discard and return" goes back to: the user's own folder that was
+    // open before any link or file took over the list. A source replacing
+    // another hands that folder on rather than pointing at the old source.
+    const returnTo = old ? old._openedSource.returnTo ?? null : openCollectionIdRef.current ?? null;
+    if (old) {
+      const { markers, paths } = subtreeFeatures(old._id);
+      performDeleteCollection({
+        target: old,
+        cascade: true,
+        members: [...paths, ...markers],
+        folders: collectionSubtree(old._id),
+      });
+    }
+    const collection = {
+      _id: generateFeatureId(),
+      name: label || "",
+      _isCollection: true,
+      createdAt: Date.now(),
+      _openedSource: { kind, label: label || "", ...(returnTo ? { returnTo } : {}) },
+    };
+    collectionsRef.current.push(collection);
+    return collection;
+  };
+
+  // Files what a link or file brought into its source and shows it there.
+  // Folders the payload carried keep their own tree; only its top level is
+  // hung under the source.
+  const fileIntoOpenedSource = ({ markers, paths, collections = [], source, text }) => {
+    for (const c of collections) {
+      if (!c._parentId) c._parentId = source._id;
+    }
+    for (const feature of [...markers, ...paths]) {
+      if (!feature._collectionId) feature._collectionId = source._id;
+      if (!feature._id) feature._id = generateFeatureId();
+    }
+    setOpenCollectionId(source._id);
+    if (hydrationDoneRef.current) persistSavedFeaturesRef.current?.();
+    bumpFeaturesVersion();
+    // The source is saved now, so the params would only bring a second copy
+    // on the next reload.
+    if (window.location.search || window.location.hash) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+    // The messages are built by the import code they share with the menu's
+    // import; here nothing is imported yet, only opened.
+    if (text) showToast(text.replace(/^Imported\b/, "Opened"), 3000);
+  };
+
+  const defaultImportFolderName = () =>
+    uniqueName(
+      `Imported on ${formatDateYMD(new Date())}`,
+      childCollections(null).filter((c) => !c._openedSource).map((c) => c.name || ""),
+    );
+
+  // Undo takes back what the import brought: the imported markers, paths and
+  // folders are deleted, and the view stays at the root - the link or file is
+  // not reopened.
+  const finishOpenedSourceImport = (text, { markers = [], paths = [], folders = [] }) => {
+    setSelectedFeatureListRef(null);
+    setOpenCollectionId(null);
+    persistSavedFeaturesRef.current?.();
+    bumpFeaturesVersion();
+    const undo = () => {
+      setToastMsg(null);
+      // Folders with everything in them; paths before markers, since
+      // performDeletePath also strips its sights out of markersRef.
+      for (const folder of folders) {
+        if (!collectionsRef.current.includes(folder)) continue;
+        const inside = subtreeFeatures(folder._id);
+        performDeleteCollection({
+          target: folder,
+          cascade: true,
+          members: [...inside.paths, ...inside.markers],
+          folders: collectionSubtree(folder._id),
+        });
+      }
+      paths.filter((p) => pathsRef.current.includes(p)).forEach((p) => performDeletePath(p));
+      markers.filter((m) => markersRef.current.includes(m)).forEach((m) => performDeleteMarker(m));
+      persistSavedFeaturesRef.current?.();
+      bumpFeaturesVersion();
+    };
+    showToast({ text, action: { label: "Undo", onClick: undo } }, UNDO_MS);
+  };
+
+  // Save to root: the source's direct contents move to the root, loose, and
+  // the source itself goes.
+  const importOpenedSourceToRoot = () => {
+    const source = getOpenedSource();
+    if (!source) return;
+    const markers = markersRef.current.filter((m) => !m._sightPath && m._collectionId === source._id);
+    const paths = pathsRef.current.filter((p) => p._collectionId === source._id);
+    const folders = collectionsRef.current.filter((c) => c._parentId === source._id);
+    markers.forEach((m) => { delete m._collectionId; });
+    paths.forEach((p) => { delete p._collectionId; });
+    folders.forEach((c) => { delete c._parentId; });
+    collectionsRef.current = collectionsRef.current.filter((c) => c !== source);
+    finishOpenedSourceImport("Imported to root.", { markers, paths, folders });
+  };
+
+  // Save in a folder: the source simply becomes an ordinary root folder.
+  const importOpenedSourceToFolder = (name) => {
+    const source = getOpenedSource();
+    if (!source) return;
+    source.name = name;
+    delete source._openedSource;
+    finishOpenedSourceImport(`Imported to "${name}".`, { folders: [source] });
+  };
+
+  // Leaving without keeping anything: the opened link or file and everything
+  // in it go, and the list is back in the folder that was open before it -
+  // or at the root if that folder has gone since.
+  const discardOpenedSource = () => {
+    const source = getOpenedSource();
+    if (!source) return;
+    const returnTo = source._openedSource.returnTo;
+    const back = returnTo && collectionsRef.current.some((c) => c._id === returnTo && !c._pendingDelete)
+      ? returnTo
+      : null;
+    const { markers, paths } = subtreeFeatures(source._id);
+    performDeleteCollection({
+      target: source,
+      cascade: true,
+      members: [...paths, ...markers],
+      folders: collectionSubtree(source._id),
+    });
+    setSelectedFeatureListRef(null);
+    setOpenCollectionId(back);
+  };
+
+  // The way out of an opened link or file: keep it (at the root or in a
+  // folder) or throw it away.
+  const handleLeaveOpenedSource = () => {
+    setChooser({
+      title: "Leave",
+      cancelText: "Cancel",
+      options: [
+        { text: "Save to root", run: importOpenedSourceToRoot },
+        { text: "Save in folder", run: () => setImportFolderAlert(true) },
+        { text: "Discard and return", run: discardOpenedSource },
+      ],
+    });
   };
 
   // === Duplicating features ===
@@ -8372,6 +8648,25 @@ export default function Map() {
     return chain;
   }, []);
 
+  // The crumb's folder steps for a folder id: $root, then each folder down to
+  // it. Inside an opened link or file, the source takes the place of $root and
+  // is named by what was opened. `lastIsHere` makes the last step plain text.
+  const folderCrumbSegments = (id, openAt, { lastIsHere = false } = {}) => {
+    const chain = collectionPath(id);
+    const segments = chain[0]?._openedSource
+      ? []
+      : [{ icon: folderOpenOutline, label: "$root", onClick: () => openAt(null) }];
+    chain.forEach((c, i) => {
+      const src = c._openedSource;
+      segments.push({
+        icon: !src ? folderOpenOutline : src.kind === "file" ? documentOutline : linkOutline,
+        label: !src ? c.name || "Collection" : src.label || (src.kind === "file" ? "File" : "Link"),
+        onClick: lastIsHere && i === chain.length - 1 ? undefined : () => openAt(c._id),
+      });
+    });
+    return segments;
+  };
+
   // The folder and everything beneath it, parents before children — the order
   // both delete and duplicate need, so a child is never reached before the
   // parent it hangs off.
@@ -8488,6 +8783,7 @@ export default function Map() {
         if (c._parentId) entry.parentId = c._parentId;
         if (c._hidden) entry.hidden = true;
         if (c._description) entry.description = c._description;
+        if (c._openedSource) entry.openedSource = c._openedSource;
         savedCollections.push(entry);
       }
 
@@ -8507,8 +8803,35 @@ export default function Map() {
     try {
       const raw = localStorage.getItem(SAVED_FEATURES_KEY);
       if (!raw) return;
-      const data = JSON.parse(raw);
+      let data = JSON.parse(raw);
       if (!data || (!data.markers?.length && !data.paths?.length && !data.collections?.length)) return;
+
+      // A link or file the app was booted with has already opened its own
+      // source by now, and the next one replaces the last: the saved source and
+      // everything filed under it are left out.
+      if (collectionsRef.current.some((c) => c._openedSource)) {
+        const stale = new Set(
+          (data.collections || []).filter((c) => c?.openedSource && c.id).map((c) => c.id),
+        );
+        for (let grew = stale.size > 0; grew;) {
+          grew = false;
+          for (const c of data.collections || []) {
+            if (c?.id && c.parentId && stale.has(c.parentId) && !stale.has(c.id)) {
+              stale.add(c.id);
+              grew = true;
+            }
+          }
+        }
+        if (stale.size) {
+          const keep = (f) => !f?.collectionId || !stale.has(f.collectionId);
+          data = {
+            ...data,
+            markers: (data.markers || []).filter(keep),
+            paths: (data.paths || []).filter(keep),
+            collections: (data.collections || []).filter((c) => !stale.has(c?.id)),
+          };
+        }
+      }
 
       // Collections first, and above the map-ready guard below: they hold no
       // Mapbox objects, and a feature can only resolve its collectionId against
@@ -8524,6 +8847,7 @@ export default function Map() {
             createdAt: c.createdAt ?? Date.now(),
             ...(c.hidden ? { _hidden: true } : {}),
             ...(c.description ? { _description: c.description } : {}),
+            ...(c.openedSource ? { _openedSource: c.openedSource } : {}),
           });
         }
         hydratedCollectionIds.add(c.id);
@@ -8623,6 +8947,18 @@ export default function Map() {
 
   persistSavedFeaturesRef.current = persistSavedFeatures;
   hydrateSavedFeaturesRef.current = hydrateSavedFeatures;
+
+  // While a link or file is open, it stands in for the root: the list and the
+  // map never step out of it until it is imported. Every way of going "up" or
+  // of falling back to the root (a deleted folder, the crumb) lands here and is
+  // turned back into the source - including the first render after a reload.
+  useEffect(() => {
+    const source = getOpenedSource();
+    if (!source) return;
+    if (collectionPath(openCollectionId)[0]?._id === source._id) return;
+    setOpenCollectionId(source._id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openCollectionId, featuresVersion]);
 
   // === Feature panel action handlers ===
   const getPanelPadding = () => {
@@ -8926,6 +9262,11 @@ export default function Map() {
   // for the undo window, so the panel must not go on listing or counting it.
   const livingSights = (path) => (path?.sights || []).filter((s) => !s._pendingDelete);
 
+  // Which of the two hidden rows a thing answers to. Every list test used to
+  // read "not hidden, or not filtered out" - with two rows the question is
+  // simply which row governs THIS thing, and whether that row is on.
+  const hiddenAllowed = (f) => (f?._hidden ? featListFilter.hidden : featListFilter.unhidden);
+
   // The sights the panel may SHOW. The path's own panel was the one place a
   // filtered-out sight still appeared, which made the filter look broken: the
   // same sight was gone from the map and from the features list but still
@@ -8935,7 +9276,7 @@ export default function Map() {
   const visibleSights = (path) => {
     const f = featListFilter;
     if (!f.sights || !f.paths || !pathModeAllowed(f, path)) return [];
-    return livingSights(path).filter((s) => f.hidden || !s._hidden);
+    return livingSights(path).filter((s) => (s._hidden ? f.hidden : f.unhidden));
   };
 
   // True when every one of the path's sights is hidden, which is what decides
@@ -9248,7 +9589,7 @@ export default function Map() {
         if (m._sightPath) continue;
         if (m._pendingDelete) continue;
         if (!inScope(m)) continue;
-        if (!featListFilter.hidden && m._hidden) continue;
+        if (!hiddenAllowed(m)) continue;
         const ll = m.getLngLat();
         items.push({
           type: "marker",
@@ -9266,7 +9607,7 @@ export default function Map() {
         if (!p.isFinished) continue;
         if (p._pendingDelete) continue;
         if (!inScope(p)) continue;
-        if (!featListFilter.hidden && p._hidden) continue;
+        if (!hiddenAllowed(p)) continue;
         // Its sights go with it: they are collected inside this loop.
         if (!pathModeAllowed(featListFilter, p)) continue;
         if (!p.vertices || p.vertices.length === 0) continue;
@@ -9289,7 +9630,7 @@ export default function Map() {
         // the level. The same filters as on the map: no sights without paths.
         const sights = featListFilter.sights
           ? (p.sights || [])
-              .filter((sm) => !sm._pendingDelete && (featListFilter.hidden || !sm._hidden))
+              .filter((sm) => !sm._pendingDelete && hiddenAllowed(sm))
               .map((sm) => ({
                 type: "sight",
                 name: sm._markerName || "Sight",
@@ -9357,10 +9698,12 @@ export default function Map() {
       return n;
     };
 
+    // Folders are listed only when their own row says so - and then they
+    // answer the hidden pair like everything else.
     const collectionRows = [];
-    for (const c of childCollections(scopeId)) {
+    for (const c of featListFilter.collections ? childCollections(scopeId) : []) {
       if (c._pendingDelete) continue;
-      if (!featListFilter.hidden && c._hidden) continue;
+      if (!hiddenAllowed(c)) continue;
       collectionRows.push({
         type: "collection",
         name: c.name || "Collection",
@@ -9388,23 +9731,11 @@ export default function Map() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [featListFilter, featListSort, mapCenterTick, featuresVersion, openCollectionId, sheetLevel]);
 
-  // The selection filter is applied HERE rather than inside the memo above, so
-  // that ticking one thing does not rebuild the whole list; and it is applied
-  // to the LIST alone, never to the map - the map is how more things are found
-  // to tick, and emptying it while picking would take that away.
-  // A sight has no tick of its own: it is ticked when its path is, so it rides
-  // with its path through this filter as it does through the sort.
-  const featuresListItems = useMemo(() => {
-    if (!selectMode) return featuresListAll;
-    const { picked, unpicked } = featListFilter;
-    if (picked && unpicked) return featuresListAll;
-    return featuresListAll.filter((item) => {
-      const ref = item.ref;
-      const on = addSelection.has(ref)
-        || (!!ref._sightPath && addSelection.has(ref._sightPath));
-      return on ? picked : unpicked;
-    });
-  }, [featuresListAll, selectMode, addSelection, featListFilter]);
+  // Selection mode has no Filter of its own - the slot is Delete selected -
+  // so nothing narrows the list while picking any more, and the rows shown are
+  // simply the rows there are. Kept as its own name because everything that
+  // reads the list on screen reads it through here.
+  const featuresListItems = featuresListAll;
 
   // Opening a row: a feature opens its details panel, a collection is entered.
   // It is the second click on a row, the first having selected it, or the
@@ -9914,12 +10245,6 @@ export default function Map() {
   const allListedTicked = listedTickable.length > 0
     && listedTickable.every((item) => addSelection.has(item.ref));
 
-  // The selection rows are only offered while picking, so only then can they be
-  // doing anything - exactly the split the offline rows already make, one icon
-  // promising only what the dialog it opens actually offers.
-  const pickFiltered = !!selectMode
-    && (!featListFilter.picked || !featListFilter.unpicked);
-
   // What actually moves on Save: a thing inside a ticked folder travels with
   // that folder, so moving it on its own would flatten the subtree.
   const topLevelPicks = (() => {
@@ -9941,6 +10266,54 @@ export default function Map() {
     setAddSelection(seed ? new Set(tickGroup(seed)) : new Set());
     setSelectedFeatureListRef(null);
     setHoveredListRef(null);
+  };
+
+  // Everything the ticks come to, as two flat sets. topLevelPicks has already
+  // dropped anything whose parent is ticked as well, so a folder and the things
+  // inside it cannot both arrive - and the Sets make a second pass harmless.
+  // A ticked PATH goes in alone: performDeletePath takes its sights with it. A
+  // sight ticked without its path goes in on its own, as the marker it would
+  // have become anywhere else.
+  const selectionVictims = () => {
+    const members = new Set();
+    const folders = new Set();
+    for (const r of topLevelPicks) {
+      if (r._isCollection) {
+        collectionSubtree(r._id).forEach((c) => folders.add(c));
+        const { markers, paths } = subtreeFeatures(r._id);
+        [...markers, ...paths].forEach((f) => members.add(f));
+      } else {
+        members.add(r);
+      }
+    }
+    return { members: [...members], folders: [...folders] };
+  };
+
+  const runDeleteSelection = (victims) => {
+    if (!victims.members.length && !victims.folders.length) return;
+    queueDelete({}, "selection", victims);
+    // What was ticked is gone; the mode is still what the user is doing, so it
+    // stays, with nothing in it. The toolbar greys itself out again on its own.
+    setAddSelection(new Set());
+  };
+
+  const handleDeleteSelection = () => {
+    if (!topLevelPicks.length) return;
+    const victims = selectionVictims();
+    // Asked for exactly the reason a row's own Delete asks (deleteFromListItem):
+    // a folder with something in it takes more than it names. A selection of
+    // plain features - or of empty folders - goes on the undo toast alone, the
+    // same as deleting one of them from its row.
+    const takesMore = topLevelPicks.some((r) => {
+      if (!r._isCollection) return false;
+      const { markers, paths } = subtreeFeatures(r._id);
+      return markers.length + paths.length > 0 || collectionSubtree(r._id).length > 1;
+    });
+    if (takesMore) {
+      setDeleteSelectionAlert(victims);
+      return;
+    }
+    runDeleteSelection(victims);
   };
 
   const leaveSelectFeatures = () => {
@@ -13611,6 +13984,34 @@ export default function Map() {
           { text: "Close", role: "cancel" },
         ]}
       />
+      {/* One question, no keep/delete choice: ticking a folder in selection
+          mode ticks everything under it, so the ticks have already answered
+          it. The message names the whole damage, sub-folders included. */}
+      <IonAlert
+        isOpen={!!deleteSelectionAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => setDeleteSelectionAlert(null)}
+        header="Delete selected"
+        message={(() => {
+          const { members = [], folders = [] } = deleteSelectionAlert || {};
+          const parts = [];
+          if (folders.length) parts.push(`${folders.length} ${folders.length === 1 ? "collection" : "collections"}`);
+          if (members.length) parts.push(`${members.length} ${members.length === 1 ? "feature" : "features"}`);
+          return `This deletes ${parts.join(" and ")}.`;
+        })()}
+        buttons={[
+          {
+            text: "Delete",
+            role: "destructive",
+            handler: () => {
+              const victims = deleteSelectionAlert;
+              setDeleteSelectionAlert(null);
+              if (victims) runDeleteSelection(victims);
+            },
+          },
+          { text: "Close", role: "cancel" },
+        ]}
+      />
       <IonAlert
         isOpen={!!deleteContentsAlert}
         cssClass={alertClass()}
@@ -13724,9 +14125,6 @@ export default function Map() {
         // The offline panel's own flag says which dialog is being asked for;
         // the two panels cannot both be up, so no extra state is needed.
         showOfflineRows={showOfflineMapsPanel}
-        // The features list is what is open while picking, so the offline
-        // panel's own Filter never shows these.
-        showPickRows={selectMode && !showOfflineMapsPanel}
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
       />
@@ -13750,8 +14148,35 @@ export default function Map() {
             text: o.text,
             handler: () => { pendingChoiceRef.current = o.run; },
           })),
-          { text: "Close", role: "cancel" },
+          { text: chooser?.cancelText ?? "Close", role: "cancel" },
         ]}
+      />
+      <RenameModal
+        isOpen={importFolderAlert}
+        isDark={idMapStyle === "rontomap_streets_dark"}
+        title="Folder name"
+        placeholder="Enter folder name"
+        maxLength={50}
+        clearsField
+        initialValue={importFolderAlert ? defaultImportFolderName() : ""}
+        onCancel={() => setImportFolderAlert(false)}
+        onSave={(name) => {
+          setImportFolderAlert(false);
+          importOpenedSourceToFolder(name || defaultImportFolderName());
+        }}
+      />
+      <RenameModal
+        isOpen={importLinkAlert}
+        isDark={idMapStyle === "rontomap_streets_dark"}
+        title="Import by link"
+        placeholder="Paste link"
+        initialValue=""
+        clearsField
+        onCancel={() => setImportLinkAlert(false)}
+        onSave={(text) => {
+          setImportLinkAlert(false);
+          handleImportByLink(text);
+        }}
       />
       <IonAlert
         isOpen={!!exportAlert}
@@ -14148,17 +14573,25 @@ export default function Map() {
                   >
                     <IonIcon icon={allListedTicked ? checkboxOutline : squareOutline} />
                   </ActionIconButton>
+                  {/* Delete sits where Filter sits in the ordinary list - the
+                      slot nearest the way out - because it is the one action
+                      here that unticking something cannot take back.
+                      Greyed with nothing ticked, like Save and Share above.
+                      It takes that slot outright: there is no Filter here, so
+                      the row still holds the seven the ordinary list does. */}
                   <ActionIconButton
-                    label={featuresFiltered || pickFiltered ? "Filter (on)" : "Filter"}
-                    onClick={() => setFilterAlert(true)}
+                    label={topLevelPicks.length === 0 ? "Nothing selected" : "Delete selected"}
+                    onClick={() => { if (topLevelPicks.length) handleDeleteSelection(); }}
+                    className={`action-icon-btn${topLevelPicks.length ? "" : " panel-filter-off"}`}
                   >
-                    <IonIcon icon={filterOutline} className={featuresFiltered || pickFiltered ? "filter-icon-active" : undefined} />
+                    <IonIcon icon={trashOutline} />
                   </ActionIconButton>
                   {/* One slot, as in the ordinary list: inside a folder it is
                       the way out of THAT folder - walking up a level, still
                       picking - and only at the root does it mean "give up",
-                      where it asks. There is always a level to leave first. */}
-                  {openCollection ? (
+                      where it asks. There is always a level to leave first.
+                      An opened link or file is the root while it is open. */}
+                  {openCollection && !openCollection._openedSource ? (
                     <ActionIconButton
                       label="Up one collection"
                       onClick={() => openCollectionAt(openCollection._parentId ?? null)}
@@ -14181,7 +14614,8 @@ export default function Map() {
                     { text: "New marker", run: handleAddMarkerAtCenter },
                     { text: "New path", run: () => handleCreatePath({ overrideLngLat: getUnobstructedCenterLL() }) },
                     { text: "Record path", run: handleRecordPath },
-                    { text: "Import features", run: handleImportFeatures },
+                    { text: "Import features from file", run: handleImportFeatures },
+                    { text: "Import features by link", run: () => setImportLinkAlert(true) },
                     { text: "New collection", run: handleCreateCollection },
                   ],
                 })}
@@ -14220,8 +14654,14 @@ export default function Map() {
               </ActionIconButton>
               {/* Inside a folder this slot is the way out of it: one level up,
                   the same back arrow the detail panel returns with. The list is
-                  closed from the root, where there is nothing left to leave. */}
-              {openCollection ? (
+                  closed from the root, where there is nothing left to leave.
+                  An opened link or file stands in for the root, and there the
+                  way out asks whether to keep what it brought. */}
+              {openCollection?._openedSource ? (
+                <ActionIconButton label="Back" onClick={handleLeaveOpenedSource}>
+                  <IonIcon icon={arrowBackOutline} />
+                </ActionIconButton>
+              ) : openCollection ? (
                 <ActionIconButton
                   label="Up one collection"
                   onClick={() => openCollectionAt(openCollection._parentId ?? null)}
@@ -14238,17 +14678,12 @@ export default function Map() {
             </div>
             <div className="panel-list-items" ref={listScrollRef}>
               <CollectionCrumb
-                segments={collapseCrumb([
-                  { icon: folderOpenOutline, label: "$root", onClick: () => openCollectionAt(null) },
-                  ...collectionPath(openCollectionId).map((c, i, all) => ({
-                    icon: folderOpenOutline,
-                    label: c.name || "Collection",
-                    // The last step is where you already are. Said here rather
-                    // than leaning on "last renders as text", so it stays true
-                    // the day a step is appended after it.
-                    onClick: i === all.length - 1 ? undefined : () => openCollectionAt(c._id),
-                  })),
-                ])}
+                // The last step is where you already are. Said here rather
+                // than leaning on "last renders as text", so it stays true the
+                // day a step is appended after it.
+                segments={collapseCrumb(
+                  folderCrumbSegments(openCollectionId, openCollectionAt, { lastIsHere: true }),
+                )}
               />
               {items.map((item, i) => {
                 const renderRow = (row) => {
@@ -15260,18 +15695,9 @@ export default function Map() {
               // A sight has no collection of its own — it lives wherever its
               // path lives, so the trail shown is the path's.
               const owner = isPathFeature ? selectedFeature.path : sightPath || crumbMarker;
-              const segments = [
-                { icon: folderOpenOutline, label: "$root", onClick: () => openListAt(null) },
-              ];
               // Every folder step keeps its link here: the feature itself is
               // always the last segment, so none of them is where you are.
-              for (const c of collectionPath(owner?._collectionId ?? null)) {
-                segments.push({
-                  icon: folderOpenOutline,
-                  label: c.name || "Collection",
-                  onClick: () => openListAt(c._id),
-                });
-              }
+              const segments = folderCrumbSegments(owner?._collectionId ?? null, openListAt);
               if (sightPath) {
                 // The path a sight belongs to is a feature in its own right, so
                 // the step leads to its detail panel rather than to a list.
