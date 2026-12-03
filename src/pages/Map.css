@@ -901,14 +901,71 @@ textarea.rename-modal-input {
   padding: 18px 14px 14px 14px;
   min-width: 260px;
   max-width: calc(100vw - 40px);
+  /* Never taller than the screen: the rows scroll inside, while the title and
+     the Close / Apply buttons stay on screen. */
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
 }
 
 .filter-modal-header {
+  flex: none;
   margin: 0 0 8px 4px;
   font-size: 16px;
   font-weight: 600;
   color: inherit;
+}
+
+.filter-modal-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The rows' scrollbar: a small orange bar in the app's colour, no track. The
+   -webkit- rules are what Chrome and the Android WebView draw; the standard
+   properties are only for engines without them, because in Chrome setting
+   scrollbar-width / scrollbar-color switches the -webkit- styling off. */
+.filter-modal-rows::-webkit-scrollbar {
+  width: 4px;
+}
+.filter-modal-rows::-webkit-scrollbar-track {
+  background: transparent;
+}
+.filter-modal-rows::-webkit-scrollbar-thumb {
+  background: #ff6f00;
+  border-radius: 2px;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .filter-modal-rows {
+    scrollbar-width: thin;
+    scrollbar-color: #ff6f00 transparent;
+  }
+}
+
+.filter-modal-buttons {
+  flex: none;
+}
+
+/* Short screens (phones, landscape): tighter rows, so the whole dialog - the
+   offline panel's included - usually fits before anything has to scroll.
+   Scoped under .filter-modal so these win over the base rules further down. */
+@media (max-height: 700px) {
+  .filter-modal {
+    padding-top: 14px;
+  }
+  .filter-modal .filter-modal-header {
+    margin-bottom: 4px;
+  }
+  .filter-modal .filter-modal-row {
+    min-height: 34px;
+  }
+  .filter-modal .filter-modal-sep {
+    margin: 4px 8px;
+  }
 }
 
 .filter-modal-row {

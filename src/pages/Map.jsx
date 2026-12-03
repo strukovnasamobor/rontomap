@@ -329,6 +329,8 @@ const formatBytes = (bytes) => {
 
 // Ramer-Douglas-Peucker simplification (~5m tolerance)
 const UNDO_MS = 5000;
+// The collection the features list was last standing in, restored on reload.
+const OPEN_COLLECTION_KEY = "rontomap_open_collection";
 
 // How close the user has to stand to the point a trace starts, resumes at, or
 // ends at. One rule for all three, so a trace can't be joined out of nowhere.
@@ -580,7 +582,7 @@ const PATH_MODES = [
   { key: "car", label: "Car" },
 ];
 
-function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply }) {
+function FilterModal({ isOpen, isDark, value, onCancel, onApply }) {
   const [draft, setDraft] = useState(value);
 
   // Re-seed whenever it opens, so a cancelled edit never leaks into the next one.
@@ -639,6 +641,9 @@ function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply
         aria-modal="true"
       >
         <h2 className="filter-modal-header">Filter</h2>
+        {/* Only the rows scroll: with the offline rows the list can be taller
+            than a phone, and the title and Apply must stay in reach. */}
+        <div className="filter-modal-rows">
         <Row
           label="Markers"
           state={draft.markers ? "on" : "off"}
@@ -672,10 +677,11 @@ function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply
           state={draft.collections ? "on" : "off"}
           onToggle={() => setDraft((d) => ({ ...d, collections: !d.collections }))}
         />
-        {/* Hidden and unhidden, as a pair and behind their own line: the same
-            shape as Selected / Unselected below, and for the same reason -
-            either state can be asked for alone. Both off lists nothing, which
-            is a legitimate (if brief) answer rather than a case to prevent. */}
+        {/* Hidden and unhidden, as a pair and behind their own line: either
+            state can be asked for alone. Both off lists nothing, which is a
+            legitimate (if brief) answer rather than a case to prevent. In the
+            offline panel the same pair governs the regions - the base map,
+            which cannot be hidden, counts as unhidden. */}
         <div className="filter-modal-sep" />
         <Row
           label="Hidden"
@@ -687,33 +693,7 @@ function FilterModal({ isOpen, isDark, value, showOfflineRows, onCancel, onApply
           state={draft.unhidden ? "on" : "off"}
           onToggle={() => setDraft((d) => ({ ...d, unhidden: !d.unhidden }))}
         />
-        {/* The offline rows govern the offline panel's list and the rectangles
-            it draws, so they are offered THERE - in the panel that lists
-            offline maps - and nowhere else. That panel shows both sets, the
-            features behind it being drawn all the same; the features list and
-            a feature's details show the feature rows alone. They keep their
-            meaning wherever they were last set; this is about where they can
-            be changed. */}
-        {showOfflineRows && (
-          <>
-            <div className="filter-modal-sep" />
-            <Row
-              label="Base map"
-              state={draft.baseMap ? "on" : "off"}
-              onToggle={() => setDraft((d) => ({ ...d, baseMap: !d.baseMap }))}
-            />
-            <Row
-              label="Offline regions"
-              state={draft.regions ? "on" : "off"}
-              onToggle={() => setDraft((d) => ({ ...d, regions: !d.regions }))}
-            />
-            <Row
-              label="Hidden regions"
-              state={draft.hiddenRegions ? "on" : "off"}
-              onToggle={() => setDraft((d) => ({ ...d, hiddenRegions: !d.hiddenRegions }))}
-            />
-          </>
-        )}
+        </div>
         <div className="filter-modal-buttons">
           <button type="button" className="filter-modal-button" onClick={onCancel}>
             Close
@@ -1014,22 +994,14 @@ export default function Map() {
     // on their own. Both on is everything, which is where it starts.
     hidden: true, unhidden: true,
     modes: { free: true, foot: true, bike: true, car: true },
-    // The offline half of the same dialog: the base map row, the region rows
-    // and whether regions hidden one by one are listed at all.
-    baseMap: true, regions: true, hiddenRegions: true,
   });
-  // True when the filter is doing something, so the icon can say so - split in
-  // two, because the offline panel's Filter button does not show the offline
-  // rows and so must not light up for them. One icon, one promise: it is orange
-  // only for rows the dialog it opens actually offers.
+  // True when the filter is doing something, so the icon can say so. One
+  // dialog serves the features list and the offline panel alike.
   const featuresFiltered =
     !featListFilter.markers || !featListFilter.sights || !featListFilter.paths
     || !featListFilter.collections
     || !featListFilter.hidden || !featListFilter.unhidden
     || Object.values(featListFilter.modes).some((v) => !v);
-  const offlineFiltered =
-    !featListFilter.baseMap || !featListFilter.regions || !featListFilter.hiddenRegions;
-  const featListFiltered = featuresFiltered || offlineFiltered;
   // Picking features to act on in bulk. The list behaves as it always does,
   // folders and all; what changes is the action row, and that a row's actions
   // shrink to ticking it. Where things GO is asked at Save - the folder the
@@ -1120,6 +1092,7 @@ export default function Map() {
   // which is declared before the callbacks are defined.
   const persistSavedFeaturesRef = useRef(null);
   const hydrateSavedFeaturesRef = useRef(null);
+  const restoreOpenCollectionRef = useRef(null);
   // The import machinery lives below the setup effect and the link importer,
   // both of which are installed once - so they reach it the way everything
   // else here does.
@@ -1162,10 +1135,6 @@ export default function Map() {
   const [deleteAllAlert, setDeleteAllAlert] = useState(false);
   // { collection, count } — only opened for a collection that has members.
   const [deleteCollectionAlert, setDeleteCollectionAlert] = useState(null);
-  // Deleting a whole selection, when it carries a folder that is not empty:
-  // holds the victims already gathered, so the answer acts on exactly what the
-  // question described. { members, folders }
-  const [deleteSelectionAlert, setDeleteSelectionAlert] = useState(null);
   // { collection, count, folders } — the "you seem to be clearing this folder
   // out" offer, raised by the run counter below rather than by any one button.
   const [deleteContentsAlert, setDeleteContentsAlert] = useState(null);
@@ -5375,6 +5344,7 @@ export default function Map() {
     // path layers/sources can be added.
     const runHydrate = () => {
       hydrateSavedFeaturesRef.current?.();
+      restoreOpenCollectionRef.current?.();
       hydrationDoneRef.current = true;
       // Writes the hydrated features and anything the boot link imported ahead
       // of this point, whose own persist was held back.
@@ -6178,6 +6148,21 @@ export default function Map() {
 
   useEffect(() => {
     openCollectionIdRef.current = openCollectionId;
+  }, [openCollectionId]);
+
+  // The folder being stood in is remembered, so a reload or reopening the app
+  // comes back to it (restored in the setup effect's runHydrate). Not until
+  // hydration has run: before that the id is still the boot-time null, and
+  // writing it would forget the folder before it could be restored. An embed's
+  // view is its URL's business, so it is left out.
+  useEffect(() => {
+    if (isEmbeddedRef.current || !hydrationDoneRef.current) return;
+    try {
+      if (openCollectionId) localStorage.setItem(OPEN_COLLECTION_KEY, openCollectionId);
+      else localStorage.removeItem(OPEN_COLLECTION_KEY);
+    } catch {
+      // Storage can be unavailable (private mode); the view just starts at root.
+    }
   }, [openCollectionId]);
 
   // The map's handlers are installed once and reach the picking mode through
@@ -7288,35 +7273,6 @@ export default function Map() {
     bumpFeaturesVersion();
   };
 
-  // "Delete everything ticked." Neither of the two above fits: deleting a
-  // collection has one folder at its root and deleting contents keeps one,
-  // while a selection has no single target at all - only a flat set of folders
-  // and a flat set of features, gathered from wherever in the tree they were
-  // ticked. Paths before markers for the usual reason: performDeletePath pulls
-  // the path's sights out of markersRef, so a sight deleted first would be
-  // deleted twice.
-  const performDeleteSelection = (pending) => {
-    const { members = [], folders = [] } = pending;
-    const doomedIds = new Set(folders.map((c) => c._id));
-    // Worked out BEFORE the folders leave collectionsRef: afterwards the chain
-    // up from where the user is standing cannot be walked any more.
-    const openId = openCollectionIdRef.current ?? null;
-    let fallback = openId;
-    if (openId && doomedIds.has(openId)) {
-      const surviving = collectionPath(openId).filter((c) => !doomedIds.has(c._id));
-      fallback = surviving.length ? surviving[surviving.length - 1]._id : null;
-    }
-    members.forEach((f) => { delete f._pendingDelete; });
-    members.filter((f) => f.vertices).forEach((pp) => performDeletePath(pp));
-    members.filter((f) => !f.vertices).forEach((m) => performDeleteMarker(m));
-    folders.forEach((c) => { delete c._pendingDelete; });
-    const doomed = new Set(folders);
-    collectionsRef.current = collectionsRef.current.filter((c) => !doomed.has(c));
-    if (fallback !== openId) setOpenCollectionId(fallback);
-    persistSavedFeaturesRef.current?.();
-    bumpFeaturesVersion();
-  };
-
   const commitPendingDelete = () => {
     const pending = pendingDeleteRef.current;
     if (!pending) return;
@@ -7325,7 +7281,6 @@ export default function Map() {
     delete pending.target._pendingDelete;
     if (pending.type === "collection") performDeleteCollection(pending);
     else if (pending.type === "contents") performDeleteContents(pending);
-    else if (pending.type === "selection") performDeleteSelection(pending);
     else if (pending.type === "path") performDeletePath(pending.target);
     // "sights" acts on the path's sights, never on the path: the members are
     // the victims. performDeleteMarker also strips each from path.sights.
@@ -7348,7 +7303,7 @@ export default function Map() {
     if (pending.type === "sights") {
       pending.members.forEach((m) => { delete m._pendingDelete; });
     }
-    if (pending.type === "contents" || pending.type === "selection") {
+    if (pending.type === "contents") {
       pending.members.forEach((f) => { delete f._pendingDelete; });
       (pending.folders || []).forEach((c) => { delete c._pendingDelete; });
       // The pending state reads as deleted to persistSavedFeatures, so an
@@ -7411,17 +7366,6 @@ export default function Map() {
       members.forEach((f) => { f._pendingDelete = true; });
       folders.forEach((c) => { c._pendingDelete = true; });
     }
-    if (type === "selection") {
-      // There is no one victim, so the caller passes a stand-in as the target
-      // purely to give the shared machinery something to flag, and hands the
-      // real victims in opts. Already gathered and de-duplicated by
-      // selectionVictims - this only has to mark them.
-      delete target._pendingDelete;
-      folders = (opts.folders || []).filter((c) => !c._pendingDelete);
-      members = (opts.members || []).filter((f) => !f._pendingDelete);
-      members.forEach((f) => { f._pendingDelete = true; });
-      folders.forEach((c) => { c._pendingDelete = true; });
-    }
     if (type === "collection") {
       if (opts.cascade) {
         // The whole subtree: hiding and deleting both mean "everything beneath
@@ -7467,12 +7411,6 @@ export default function Map() {
       : type === "sights" ? `${members.length} sight${members.length === 1 ? "" : "s"}`
       : type === "collection" ? "Collection"
       : type === "contents" ? "Collection contents"
-      // The toast names what actually went, which for a selection is the only
-      // way to say it: "Selection" would be true of one marker and of a tree.
-      : type === "selection" ? [
-        folders.length ? `${folders.length} collection${folders.length === 1 ? "" : "s"}` : null,
-        members.length ? `${members.length} feature${members.length === 1 ? "" : "s"}` : null,
-      ].filter(Boolean).join(" and ")
       : "Marker";
     // ms = 0: the pending-delete timer above owns this toast's lifetime, but it
     // still has to cancel any auto-clear left over from an earlier message.
@@ -8161,6 +8099,31 @@ export default function Map() {
   // reload, and the next link or file replaces it.
   const getOpenedSource = () =>
     collectionsRef.current.find((c) => c._openedSource && !c._pendingDelete) || null;
+
+  // Runs right after hydration: back into the collection the list was last
+  // standing in, if it still exists. When a link or file the app was opened
+  // with is showing, that view stays, and the remembered collection becomes
+  // where its "Discard and return" goes back to.
+  const restoreOpenCollection = () => {
+    let id = null;
+    try {
+      id = localStorage.getItem(OPEN_COLLECTION_KEY);
+    } catch {
+      return;
+    }
+    if (!id || !collectionsRef.current.some((c) => c._id === id && !c._pendingDelete)) return;
+    const source = getOpenedSource();
+    if (source) {
+      if (source._id !== id && !source._openedSource.returnTo
+        && collectionPath(id)[0]?._id !== source._id) {
+        source._openedSource.returnTo = id;
+      }
+      return;
+    }
+    openCollectionIdRef.current = id;
+    setOpenCollectionId(id);
+  };
+  restoreOpenCollectionRef.current = restoreOpenCollection;
 
   // Replaces whatever source is open with a new, empty one.
   const openSourceCollection = ({ kind, label }) => {
@@ -10266,54 +10229,6 @@ export default function Map() {
     setAddSelection(seed ? new Set(tickGroup(seed)) : new Set());
     setSelectedFeatureListRef(null);
     setHoveredListRef(null);
-  };
-
-  // Everything the ticks come to, as two flat sets. topLevelPicks has already
-  // dropped anything whose parent is ticked as well, so a folder and the things
-  // inside it cannot both arrive - and the Sets make a second pass harmless.
-  // A ticked PATH goes in alone: performDeletePath takes its sights with it. A
-  // sight ticked without its path goes in on its own, as the marker it would
-  // have become anywhere else.
-  const selectionVictims = () => {
-    const members = new Set();
-    const folders = new Set();
-    for (const r of topLevelPicks) {
-      if (r._isCollection) {
-        collectionSubtree(r._id).forEach((c) => folders.add(c));
-        const { markers, paths } = subtreeFeatures(r._id);
-        [...markers, ...paths].forEach((f) => members.add(f));
-      } else {
-        members.add(r);
-      }
-    }
-    return { members: [...members], folders: [...folders] };
-  };
-
-  const runDeleteSelection = (victims) => {
-    if (!victims.members.length && !victims.folders.length) return;
-    queueDelete({}, "selection", victims);
-    // What was ticked is gone; the mode is still what the user is doing, so it
-    // stays, with nothing in it. The toolbar greys itself out again on its own.
-    setAddSelection(new Set());
-  };
-
-  const handleDeleteSelection = () => {
-    if (!topLevelPicks.length) return;
-    const victims = selectionVictims();
-    // Asked for exactly the reason a row's own Delete asks (deleteFromListItem):
-    // a folder with something in it takes more than it names. A selection of
-    // plain features - or of empty folders - goes on the undo toast alone, the
-    // same as deleting one of them from its row.
-    const takesMore = topLevelPicks.some((r) => {
-      if (!r._isCollection) return false;
-      const { markers, paths } = subtreeFeatures(r._id);
-      return markers.length + paths.length > 0 || collectionSubtree(r._id).length > 1;
-    });
-    if (takesMore) {
-      setDeleteSelectionAlert(victims);
-      return;
-    }
-    runDeleteSelection(victims);
   };
 
   const leaveSelectFeatures = () => {
@@ -13391,7 +13306,10 @@ export default function Map() {
     if (!map || !showOfflineMapsPanel) return;
     const SRC = "offline-regions";
     const LAYERS = ["offline-regions-fill", "offline-regions-glow", "offline-regions-line"];
-    const regions = featListFilter.regions
+    // Only unhidden regions are ever drawn, so the filter's Unhidden decides
+    // whether there are any rectangles at all - the map shows what the list
+    // shows, as it does for features.
+    const regions = featListFilter.unhidden
       ? offlineRegions.filter(
         // A stopped download left its rectangle behind as a row, not as a
         // thing on the map: there are no tiles under it. Hidden regions are
@@ -13456,7 +13374,7 @@ export default function Map() {
       map.off("style.load", draw);
       map.off("idle", draw);
     };
-  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId, featListFilter.regions]);
+  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId, featListFilter.unhidden]);
 
   // Inside a rectangle the pointer turns to the alias cursor: a click there
   // selects that region rather than closing the panel.
@@ -13984,34 +13902,6 @@ export default function Map() {
           { text: "Close", role: "cancel" },
         ]}
       />
-      {/* One question, no keep/delete choice: ticking a folder in selection
-          mode ticks everything under it, so the ticks have already answered
-          it. The message names the whole damage, sub-folders included. */}
-      <IonAlert
-        isOpen={!!deleteSelectionAlert}
-        cssClass={alertClass()}
-        onDidDismiss={() => setDeleteSelectionAlert(null)}
-        header="Delete selected"
-        message={(() => {
-          const { members = [], folders = [] } = deleteSelectionAlert || {};
-          const parts = [];
-          if (folders.length) parts.push(`${folders.length} ${folders.length === 1 ? "collection" : "collections"}`);
-          if (members.length) parts.push(`${members.length} ${members.length === 1 ? "feature" : "features"}`);
-          return `This deletes ${parts.join(" and ")}.`;
-        })()}
-        buttons={[
-          {
-            text: "Delete",
-            role: "destructive",
-            handler: () => {
-              const victims = deleteSelectionAlert;
-              setDeleteSelectionAlert(null);
-              if (victims) runDeleteSelection(victims);
-            },
-          },
-          { text: "Close", role: "cancel" },
-        ]}
-      />
       <IonAlert
         isOpen={!!deleteContentsAlert}
         cssClass={alertClass()}
@@ -14122,9 +14012,6 @@ export default function Map() {
         isOpen={filterAlert}
         isDark={idMapStyle === "rontomap_streets_dark"}
         value={featListFilter}
-        // The offline panel's own flag says which dialog is being asked for;
-        // the two panels cannot both be up, so no extra state is needed.
-        showOfflineRows={showOfflineMapsPanel}
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
       />
@@ -14573,18 +14460,14 @@ export default function Map() {
                   >
                     <IonIcon icon={allListedTicked ? checkboxOutline : squareOutline} />
                   </ActionIconButton>
-                  {/* Delete sits where Filter sits in the ordinary list - the
-                      slot nearest the way out - because it is the one action
-                      here that unticking something cannot take back.
-                      Greyed with nothing ticked, like Save and Share above.
-                      It takes that slot outright: there is no Filter here, so
-                      the row still holds the seven the ordinary list does. */}
+                  {/* The same Filter, in the same slot, as the ordinary list:
+                      it narrows what is listed to pick from, and Select all
+                      then takes exactly what is left on screen. */}
                   <ActionIconButton
-                    label={topLevelPicks.length === 0 ? "Nothing selected" : "Delete selected"}
-                    onClick={() => { if (topLevelPicks.length) handleDeleteSelection(); }}
-                    className={`action-icon-btn${topLevelPicks.length ? "" : " panel-filter-off"}`}
+                    label={featuresFiltered ? "Filter (on)" : "Filter"}
+                    onClick={() => setFilterAlert(true)}
                   >
-                    <IonIcon icon={trashOutline} />
+                    <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
                   </ActionIconButton>
                   {/* One slot, as in the ordinary list: inside a folder it is
                       the way out of THAT folder - walking up a level, still
@@ -14943,8 +14826,9 @@ export default function Map() {
         // yet, so the row has to be allowed into the sort on the strength of
         // the download alone - otherwise it would appear from nowhere when the
         // download finished.
+        // The base map cannot be hidden, so it answers to Unhidden.
         const baseSortItem =
-          (offlineBaseMap || baseDownloading) && featListFilter.baseMap
+          (offlineBaseMap || baseDownloading) && featListFilter.unhidden
             ? {
                 __isBase: true,
                 name: "Base map",
@@ -14956,17 +14840,22 @@ export default function Map() {
         // does in the features list - the row is where the eye to unhide it
         // lives, so taking the row away was taking the way back with it. It is
         // off the map, and off the list only when the filter says hidden ones
-        // are not wanted.
+        // are not wanted - the same Hidden / Unhidden pair as features.
         const regionItems = offlineRegions.filter(
           (r) => r.id !== downloadingRegion?.id
-            && featListFilter.regions
-            && (featListFilter.hiddenRegions || !hiddenRegionIds.has(r.id)),
+            && (hiddenRegionIds.has(r.id) ? featListFilter.hidden : featListFilter.unhidden),
         );
         let sortedRegions;
+        // By name, Base map and Routing data are not regions to be sorted in
+        // among the rest: they head the list, in name order for the direction,
+        // and the regions follow. Rendered by pinnedOfflineRows below.
+        const pinByName = offSortField === "name";
         if (offSortField === "dist") {
           // Distance is undefined for the global base map — pin it below regions, regardless of asc/desc.
           const sorted = [...regionItems].sort((a, b) => dir * (distToCenter(a) - distToCenter(b)));
           sortedRegions = baseSortItem ? [...sorted, baseSortItem] : sorted;
+        } else if (pinByName) {
+          sortedRegions = [...regionItems].sort((a, b) => dir * (a.name || "").localeCompare(b.name || ""));
         } else {
           const items = baseSortItem ? [...regionItems, baseSortItem] : regionItems;
           sortedRegions = items.sort((a, b) => {
@@ -15075,6 +14964,180 @@ export default function Map() {
             )}
           </div>
         );
+        // The Routing data row and its expanded rows (Android only). A const so
+        // the name sort can pin it at the top beside Base map; other sorts keep
+        // it last.
+        const routingBlock = isNativeAndroid() && (
+          <>
+            <div
+              className={`panel-list-item${routingExpanded ? " panel-list-item-active" : ""}`}
+              onClick={() => {
+                setShownRegionId(null);
+                setRoutingSuggestions([]);
+                setRoutingExpanded((cur) => !cur);
+              }}
+            >
+              <IonIcon icon={navigateOutline} className="panel-list-icon" />
+              <div className="panel-list-text">
+                <span className="panel-list-name">Routing data</span>
+                <span className="panel-list-info">
+                  {routingRegions.length === 0 ? "None installed" : `${routingRegions.length} installed`}
+                </span>
+              </div>
+              <ActionIconButton
+                label={routingSuggestLoading ? "Loading…" : "Suggest for current view"}
+                onClick={(e) => { e.stopPropagation(); setRoutingExpanded(true); handleSuggestRoutingRegions(); }}
+              >
+                {routingSuggestLoading ? (
+                  <svg viewBox="0 0 36 36" className="action-spinner">
+                    <circle cx="18" cy="18" r="14" className="progress-circle-track" />
+                    <circle cx="18" cy="18" r="14" className="progress-circle-fill" strokeDasharray="87.96" strokeDashoffset="65.97" />
+                  </svg>
+                ) : (
+                  <IonIcon icon={searchOutline} />
+                )}
+              </ActionIconButton>
+            </div>
+            {routingExpanded && sortedRoutingSuggestions
+              .filter((s) => !routingRegions.some((r) => r.id === s.id))
+              .map((s) => {
+                const active = routingProgress?.regionId === s.id;
+                const pct = active ? routingProgress.pct : null;
+                const indeterminate = active && pct != null && pct < 0;
+                const ringOffset = active && pct >= 0 ? 87.96 * (1 - pct / 100) : 87.96;
+                const subKey = `suggest-${s.id}`;
+                const expanded = selectedRoutingSubId === subKey;
+                return (
+                  <div
+                    key={subKey}
+                    className={`panel-list-item${expanded ? " panel-list-item-active" : ""}`}
+                    style={{ paddingLeft: 34 }}
+                    onClick={() => {
+                      setShownRegionId(null);
+                      setSelectedRoutingSubId((cur) => (cur === subKey ? null : subKey));
+                    }}
+                  >
+                    <div className="panel-list-text">
+                      <span className="panel-list-name">{s.name}</span>
+                      <span className="panel-list-info">
+                        {formatBytesGeofabrik(s.sizeBytes)} PBF
+                        {active && ` \u00b7 ${pct >= 0 ? `${routingProgress.phase} ${pct}%` : (routingProgress.message || routingProgress.phase)}`}
+                      </span>
+                    </div>
+                    {active ? (
+                      <div className="progress-circle">
+                        <svg viewBox="0 0 36 36" className={indeterminate ? "progress-circle-indeterminate" : undefined}>
+                          <circle cx="18" cy="18" r="14" className="progress-circle-track" />
+                          <circle
+                            cx="18"
+                            cy="18"
+                            r="14"
+                            className="progress-circle-fill"
+                            strokeDasharray="87.96"
+                            strokeDashoffset={indeterminate ? 65.97 : ringOffset}
+                          />
+                        </svg>
+                        <ActionIconButton
+                          className="progress-circle-cancel"
+                          ariaLabel="Cancel routing download"
+                          label="Stop downloading"
+                          onClick={(e) => { e.stopPropagation(); handleCancelRoutingDownload(); }}
+                        >
+                          <IonIcon icon={closeOutline} />
+                        </ActionIconButton>
+                      </div>
+                    ) : (
+                      <ActionIconButton
+                        label="Download routing data"
+                        onClick={(e) => { e.stopPropagation(); handleDownloadRoutingRegion(s); }}
+                      >
+                        <IonIcon icon={downloadOutline} />
+                      </ActionIconButton>
+                    )}
+                  </div>
+                );
+              })}
+            {routingExpanded && sortedRoutingRegions.map((r) => {
+              const active = routingProgress?.regionId === r.id;
+              const pct = active ? routingProgress.pct : null;
+              const indeterminate = active && pct != null && pct < 0;
+              const ringOffset = active && pct >= 0 ? 87.96 * (1 - pct / 100) : 87.96;
+              const dateLabel = r.updatedAt
+                ? new Date(r.updatedAt).toLocaleDateString()
+                : null;
+              const subKey = `installed-${r.id}`;
+              const expanded = selectedRoutingSubId === subKey;
+              return (
+                <div
+                  key={subKey}
+                  className={`panel-list-item${expanded ? " panel-list-item-active" : ""}`}
+                  style={{ paddingLeft: 34 }}
+                  {...offlineRowRevealProps(subKey)}
+                  onClick={offlineRowClick(subKey, () => {
+                    setShownRegionId(null);
+                    setSelectedRoutingSubId((cur) => (cur === subKey ? null : subKey));
+                  })}
+                >
+                  <div className="panel-list-text">
+                    <span className="panel-list-name">{r.name || r.id}</span>
+                    <span className="panel-list-info">
+                      {formatBytesGeofabrik(r.sizeBytes)}{" \u00b7 car, bike, foot"}
+                      {dateLabel && <> {"\u00b7 "}{dateLabel}</>}
+                      {active && ` \u00b7 ${pct >= 0 ? `${routingProgress.phase} ${pct}%` : (routingProgress.message || routingProgress.phase)}`}
+                    </span>
+                  </div>
+                  {active ? (
+                    <div className="progress-circle">
+                      <svg viewBox="0 0 36 36" className={indeterminate ? "progress-circle-indeterminate" : undefined}>
+                        <circle cx="18" cy="18" r="14" className="progress-circle-track" />
+                        <circle
+                          cx="18"
+                          cy="18"
+                          r="14"
+                          className="progress-circle-fill"
+                          strokeDasharray="87.96"
+                          strokeDashoffset={indeterminate ? 65.97 : ringOffset}
+                        />
+                      </svg>
+                      <ActionIconButton
+                        className="progress-circle-cancel"
+                        ariaLabel="Cancel routing download"
+                        label="Stop downloading"
+                        onClick={(e) => { e.stopPropagation(); handleCancelRoutingDownload(); }}
+                      >
+                        <IonIcon icon={closeOutline} />
+                      </ActionIconButton>
+                    </div>
+                  ) : hoveredOfflineRowId === subKey && (
+                    <>
+                      <ActionIconButton
+                        label="Update routing data"
+                        onClick={(e) => { e.stopPropagation(); handleUpdateRoutingRegion(r.id); }}
+                      >
+                        <IonIcon icon={refreshOutline} />
+                      </ActionIconButton>
+                      <ActionIconButton
+                        label="Delete routing data"
+                        onClick={(e) => { e.stopPropagation(); handleDeleteRoutingRegion(r.id); }}
+                      >
+                        <IonIcon icon={trashOutline} />
+                      </ActionIconButton>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        );
+        // Name sort: Base map and Routing data head the list in name order for
+        // the direction (A-Z: Base map first), each only if it would show at all.
+        const pinnedOfflineRows = pinByName && (
+          <>
+            {dir > 0 && baseSortItem && baseMapBlock}
+            {routingBlock}
+            {dir < 0 && baseSortItem && baseMapBlock}
+          </>
+        );
         return (
           <div
             ref={(el) => { featurePanelRef.current = el; }}
@@ -15125,10 +15188,10 @@ export default function Map() {
                 <IonIcon icon={refreshOutline} />
               </ActionIconButton>
               <ActionIconButton
-                label={featListFiltered ? "Filter (on)" : "Filter"}
+                label={featuresFiltered ? "Filter (on)" : "Filter"}
                 onClick={() => setFilterAlert(true)}
               >
-                <IonIcon icon={filterOutline} className={featListFiltered ? "filter-icon-active" : undefined} />
+                <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
               </ActionIconButton>
               {/* This panel took the features list's place to open, so leaving
                   it means going back there rather than onto a bare map - the
@@ -15142,8 +15205,10 @@ export default function Map() {
               </ActionIconButton>
             </div>
             <div className="panel-list-items">
-              {/* Sort state interleaves the base map with regions; routing section stays pinned last.
-                  A base map download shows in the base map's own row below, not here. */}
+              {/* By date the base map is interleaved with the regions, by distance it
+                  follows them, and routing comes last; by name both head the list
+                  (pinnedOfflineRows). A base map download shows in the base map's
+                  own row, not here. */}
               {downloadingRegion && !baseDownloading && (
                 <div
                   className={`panel-list-item panel-list-item-downloading${shownRegionId === "__downloading__" ? " panel-list-item-selected" : ""}`}
@@ -15198,7 +15263,8 @@ export default function Map() {
                   </ActionIconButton>
                 </div>
               ))}
-              {sortedRegions.length === 0 && !downloadingRegion && queuedDownloads.length === 0 ? (
+              {pinnedOfflineRows}
+              {sortedRegions.length === 0 && !(pinByName && baseSortItem) && !downloadingRegion && queuedDownloads.length === 0 ? (
                 // An empty list has to say WHICH kind of empty it is, as the
                 // features list does: the filter can now empty this panel, and
                 // "no offline maps yet" would read as the regions having gone.
@@ -15291,168 +15357,7 @@ export default function Map() {
                   ),
                 )
               )}
-              {isNativeAndroid() && (
-                <>
-                  <div
-                    className={`panel-list-item${routingExpanded ? " panel-list-item-active" : ""}`}
-                    onClick={() => {
-                      setShownRegionId(null);
-                      setRoutingSuggestions([]);
-                      setRoutingExpanded((cur) => !cur);
-                    }}
-                  >
-                    <IonIcon icon={navigateOutline} className="panel-list-icon" />
-                    <div className="panel-list-text">
-                      <span className="panel-list-name">Routing data</span>
-                      <span className="panel-list-info">
-                        {routingRegions.length === 0 ? "None installed" : `${routingRegions.length} installed`}
-                      </span>
-                    </div>
-                    <ActionIconButton
-                      label={routingSuggestLoading ? "Loading…" : "Suggest for current view"}
-                      onClick={(e) => { e.stopPropagation(); setRoutingExpanded(true); handleSuggestRoutingRegions(); }}
-                    >
-                      {routingSuggestLoading ? (
-                        <svg viewBox="0 0 36 36" className="action-spinner">
-                          <circle cx="18" cy="18" r="14" className="progress-circle-track" />
-                          <circle cx="18" cy="18" r="14" className="progress-circle-fill" strokeDasharray="87.96" strokeDashoffset="65.97" />
-                        </svg>
-                      ) : (
-                        <IonIcon icon={searchOutline} />
-                      )}
-                    </ActionIconButton>
-                  </div>
-                  {routingExpanded && sortedRoutingSuggestions
-                    .filter((s) => !routingRegions.some((r) => r.id === s.id))
-                    .map((s) => {
-                      const active = routingProgress?.regionId === s.id;
-                      const pct = active ? routingProgress.pct : null;
-                      const indeterminate = active && pct != null && pct < 0;
-                      const ringOffset = active && pct >= 0 ? 87.96 * (1 - pct / 100) : 87.96;
-                      const subKey = `suggest-${s.id}`;
-                      const expanded = selectedRoutingSubId === subKey;
-                      return (
-                        <div
-                          key={subKey}
-                          className={`panel-list-item${expanded ? " panel-list-item-active" : ""}`}
-                          style={{ paddingLeft: 34 }}
-                          onClick={() => {
-                            setShownRegionId(null);
-                            setSelectedRoutingSubId((cur) => (cur === subKey ? null : subKey));
-                          }}
-                        >
-                          <div className="panel-list-text">
-                            <span className="panel-list-name">{s.name}</span>
-                            <span className="panel-list-info">
-                              {formatBytesGeofabrik(s.sizeBytes)} PBF
-                              {active && ` \u00b7 ${pct >= 0 ? `${routingProgress.phase} ${pct}%` : (routingProgress.message || routingProgress.phase)}`}
-                            </span>
-                          </div>
-                          {active ? (
-                            <div className="progress-circle">
-                              <svg viewBox="0 0 36 36" className={indeterminate ? "progress-circle-indeterminate" : undefined}>
-                                <circle cx="18" cy="18" r="14" className="progress-circle-track" />
-                                <circle
-                                  cx="18"
-                                  cy="18"
-                                  r="14"
-                                  className="progress-circle-fill"
-                                  strokeDasharray="87.96"
-                                  strokeDashoffset={indeterminate ? 65.97 : ringOffset}
-                                />
-                              </svg>
-                              <ActionIconButton
-                                className="progress-circle-cancel"
-                                ariaLabel="Cancel routing download"
-                                label="Stop downloading"
-                                onClick={(e) => { e.stopPropagation(); handleCancelRoutingDownload(); }}
-                              >
-                                <IonIcon icon={closeOutline} />
-                              </ActionIconButton>
-                            </div>
-                          ) : (
-                            <ActionIconButton
-                              label="Download routing data"
-                              onClick={(e) => { e.stopPropagation(); handleDownloadRoutingRegion(s); }}
-                            >
-                              <IonIcon icon={downloadOutline} />
-                            </ActionIconButton>
-                          )}
-                        </div>
-                      );
-                    })}
-                  {routingExpanded && sortedRoutingRegions.map((r) => {
-                    const active = routingProgress?.regionId === r.id;
-                    const pct = active ? routingProgress.pct : null;
-                    const indeterminate = active && pct != null && pct < 0;
-                    const ringOffset = active && pct >= 0 ? 87.96 * (1 - pct / 100) : 87.96;
-                    const dateLabel = r.updatedAt
-                      ? new Date(r.updatedAt).toLocaleDateString()
-                      : null;
-                    const subKey = `installed-${r.id}`;
-                    const expanded = selectedRoutingSubId === subKey;
-                    return (
-                      <div
-                        key={subKey}
-                        className={`panel-list-item${expanded ? " panel-list-item-active" : ""}`}
-                        style={{ paddingLeft: 34 }}
-                        {...offlineRowRevealProps(subKey)}
-                        onClick={offlineRowClick(subKey, () => {
-                          setShownRegionId(null);
-                          setSelectedRoutingSubId((cur) => (cur === subKey ? null : subKey));
-                        })}
-                      >
-                        <div className="panel-list-text">
-                          <span className="panel-list-name">{r.name || r.id}</span>
-                          <span className="panel-list-info">
-                            {formatBytesGeofabrik(r.sizeBytes)}{" \u00b7 car, bike, foot"}
-                            {dateLabel && <> {"\u00b7 "}{dateLabel}</>}
-                            {active && ` \u00b7 ${pct >= 0 ? `${routingProgress.phase} ${pct}%` : (routingProgress.message || routingProgress.phase)}`}
-                          </span>
-                        </div>
-                        {active ? (
-                          <div className="progress-circle">
-                            <svg viewBox="0 0 36 36" className={indeterminate ? "progress-circle-indeterminate" : undefined}>
-                              <circle cx="18" cy="18" r="14" className="progress-circle-track" />
-                              <circle
-                                cx="18"
-                                cy="18"
-                                r="14"
-                                className="progress-circle-fill"
-                                strokeDasharray="87.96"
-                                strokeDashoffset={indeterminate ? 65.97 : ringOffset}
-                              />
-                            </svg>
-                            <ActionIconButton
-                              className="progress-circle-cancel"
-                              ariaLabel="Cancel routing download"
-                              label="Stop downloading"
-                              onClick={(e) => { e.stopPropagation(); handleCancelRoutingDownload(); }}
-                            >
-                              <IonIcon icon={closeOutline} />
-                            </ActionIconButton>
-                          </div>
-                        ) : hoveredOfflineRowId === subKey && (
-                          <>
-                            <ActionIconButton
-                              label="Update routing data"
-                              onClick={(e) => { e.stopPropagation(); handleUpdateRoutingRegion(r.id); }}
-                            >
-                              <IonIcon icon={refreshOutline} />
-                            </ActionIconButton>
-                            <ActionIconButton
-                              label="Delete routing data"
-                              onClick={(e) => { e.stopPropagation(); handleDeleteRoutingRegion(r.id); }}
-                            >
-                              <IonIcon icon={trashOutline} />
-                            </ActionIconButton>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </>
-              )}
+              {!pinByName && routingBlock}
             </div>
           </div>
         );

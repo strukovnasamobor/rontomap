@@ -111,10 +111,20 @@ public class TileDownloadPlugin extends Plugin {
         }
     }
 
+    /**
+     * The region id a call carries. Not call.getLong(): in Capacitor 8 that
+     * returns null unless the value is already a Long, and region ids are small
+     * (1, 2, 3...), so the bridge hands them over as Integer. optLong accepts
+     * Integer, Long and Double alike. -1 when absent.
+     */
+    private static long regionIdOf(PluginCall call) {
+        return call.getData().optLong("regionId", -1);
+    }
+
     @PluginMethod
     public void deleteRegion(PluginCall call) {
-        Long regionId = call.getLong("regionId");
-        if (regionId == null) { call.reject("regionId required"); return; }
+        long regionId = regionIdOf(call);
+        if (regionId <= 0) { call.reject("regionId required"); return; }
         Context ctx = getContext();
         TileRegionStore regions = TileRegionStore.get(ctx);
         List<String> keys = regions.tileKeys(regionId);
@@ -146,9 +156,9 @@ public class TileDownloadPlugin extends Plugin {
 
     @PluginMethod
     public void renameRegion(PluginCall call) {
-        Long regionId = call.getLong("regionId");
+        long regionId = regionIdOf(call);
         String name = call.getString("name");
-        if (regionId == null || name == null) { call.reject("regionId and name required"); return; }
+        if (regionId <= 0 || name == null) { call.reject("regionId and name required"); return; }
         TileRegionStore.get(getContext()).rename(regionId, name);
         JSObject res = new JSObject();
         res.put("regionId", regionId);
