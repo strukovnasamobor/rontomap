@@ -738,6 +738,7 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
       <div className={`filter-modal chooser-modal${isDark ? " filter-modal-dark" : ""}`} role="dialog" aria-modal="true">
         {chooser.title && <h2 className="filter-modal-header">{chooser.title}</h2>}
         <div className="filter-modal-rows">
+          {chooser.message && <p className="keep-modal-message">{chooser.message}</p>}
           {(chooser.options || []).map((o, i) => (
             <button
               key={i}
@@ -752,72 +753,6 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
         <div className="filter-modal-buttons chooser-buttons">
           <button type="button" className="filter-modal-button chooser-cancel" onClick={onClose}>
             {chooser.cancelText ?? "Close"}
-          </button>
-        </div>
-      </div>
-    </>
-  );
-}
-
-// A question answered by ticking what to KEEP, then one action - the offline
-// panel's Delete all. Same card as FilterModal. rows: [{ key, label }]; the
-// answer is the set of ticked keys. Nothing is ticked when it opens.
-function KeepModal({ isOpen, isDark, title, message, rows, actionText, onCancel, onConfirm }) {
-  const [kept, setKept] = useState(() => new Set());
-  useEffect(() => {
-    if (isOpen) setKept(new Set());
-  }, [isOpen]);
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e) => { if (e.key === "Escape") onCancel(); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [isOpen, onCancel]);
-
-  if (!isOpen) return null;
-  const toggle = (key) => setKept((cur) => {
-    const next = new Set(cur);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
-    return next;
-  });
-  return (
-    <>
-      <div
-        className="filter-modal-backdrop"
-        onClick={onCancel}
-        onContextMenu={(e) => { e.preventDefault(); onCancel(); }}
-      />
-      <div className={`filter-modal${isDark ? " filter-modal-dark" : ""}`} role="dialog" aria-modal="true">
-        <h2 className="filter-modal-header">{title}</h2>
-        <div className="filter-modal-rows">
-          {message && <p className="keep-modal-message">{message}</p>}
-          {rows.map((r) => (
-            <button
-              key={r.key}
-              type="button"
-              className="filter-modal-row"
-              role="checkbox"
-              aria-checked={kept.has(r.key) ? "true" : "false"}
-              onClick={() => toggle(r.key)}
-            >
-              <span className={`filter-modal-box filter-modal-box-${kept.has(r.key) ? "on" : "off"}`} aria-hidden="true">
-                {kept.has(r.key) ? "✓" : ""}
-              </span>
-              <span className="filter-modal-label">{r.label}</span>
-            </button>
-          ))}
-        </div>
-        <div className="filter-modal-buttons">
-          <button type="button" className="filter-modal-button" onClick={onCancel}>
-            Close
-          </button>
-          <button
-            type="button"
-            className="filter-modal-button filter-modal-apply keep-modal-danger"
-            onClick={() => onConfirm(kept)}
-          >
-            {actionText}
           </button>
         </div>
       </div>
@@ -1155,6 +1090,14 @@ export default function Map() {
     onPointerEnter: (e) => { if (e.pointerType === "mouse") setHoveredDetailRow(key); },
     onPointerLeave: (e) => { if (e.pointerType === "mouse") setHoveredDetailRow((cur) => (cur === key ? null : cur)); },
   });
+  // A detail row's ⋮ on a touch screen, standing in for the hover a mouse
+  // has: always there while the row's actions are hidden, a tap reveals them.
+  // Mouse users get the actions on hover and never see it.
+  const detailDots = (shown, reveal) => (touchUI && !shown ? (
+    <ActionIconButton label="Show actions" onClick={(e) => { e.stopPropagation(); reveal(); }}>
+      <IonIcon icon={ellipsisVerticalOutline} />
+    </ActionIconButton>
+  ) : null);
   const [descActionsOpen, setDescActionsOpen] = useState(false);
   // Which tracing record row has its actions revealed, by record id.
   const [traceActionsOpenId, setTraceActionsOpenId] = useState(null);
@@ -1498,7 +1441,6 @@ export default function Map() {
     }
   });
   // The offline panel's Delete all, which asks what to keep.
-  const [offlineDeleteAllAlert, setOfflineDeleteAllAlert] = useState(false);
   // Bridge for the map click handler, which is set up once.
   const selectOfflineRegionRef = useRef(null);
   const [selectedRoutingSubId, setSelectedRoutingSubId] = useState(null);
@@ -13067,15 +13009,6 @@ export default function Map() {
     }
   }, [refreshRoutingRegions]);
 
-  // Every installed routing region - the panel's Delete all, unless kept.
-  const confirmDeleteAllRoutingRegions = useCallback(async () => {
-    if (!isNativeAndroid()) return;
-    for (const r of routingRegions) {
-      await OfflineRouting.deleteRoutingData({ regionId: r.id }).catch(() => {});
-    }
-    refreshRoutingRegions();
-  }, [routingRegions, refreshRoutingRegions]);
-
   const handleCancelRoutingDownload = useCallback(async () => {
     if (!isNativeAndroid()) return;
     try {
@@ -13923,10 +13856,12 @@ export default function Map() {
   };
 
   // Removes one region's tiles and routing data; the caller refreshes the list.
-  const deleteOfflineRegionData = async (region) => {
+  const deleteOfflineRegionData = async (region, { keepRouting = false } = {}) => {
     if (isNativeAndroid()) {
       try { await TileDownload.deleteRegion({ regionId: region.id }); } catch {}
-      try { await OfflineRouting.deleteRoutingData({ regionId: region.id }); } catch {}
+      if (!keepRouting) {
+        try { await OfflineRouting.deleteRoutingData({ regionId: region.id }); } catch {}
+      }
     } else {
       const sw = await getActiveServiceWorker();
       if (sw) sw.postMessage({ type: "DELETE_REGION", regionId: region.id });
@@ -13951,11 +13886,13 @@ export default function Map() {
   };
 
   // The base map, and with it every region - their tiles sit on top of it.
-  const deleteOfflineBase = async () => {
+  const deleteOfflineBase = async ({ keepRouting = false } = {}) => {
     if (isNativeAndroid()) {
       try { await TileDownload.deleteBase(); } catch {}
-      for (const r of offlineRegions) {
-        try { await OfflineRouting.deleteRoutingData({ regionId: r.id }); } catch {}
+      if (!keepRouting) {
+        for (const r of offlineRegions) {
+          try { await OfflineRouting.deleteRoutingData({ regionId: r.id }); } catch {}
+        }
       }
     } else {
       const sw = await getActiveServiceWorker();
@@ -13965,22 +13902,30 @@ export default function Map() {
     setTimeout(() => refreshOfflineRegions(), 500);
   };
 
-  // The panel's Delete all: everything not ticked to keep goes. Regions live on
-  // the base map, so keeping regions keeps the base map with them.
-  const runOfflineDeleteAll = async (kept) => {
-    const keepRegions = kept.has("regions");
-    const keepBase = kept.has("base") || keepRegions;
-    if (!keepBase && offlineBaseMap) {
-      await deleteOfflineBase();
-    } else if (!keepRegions) {
-      for (const r of offlineRegions) await deleteOfflineRegionData(r);
-      setShownRegionId((cur) => (cur === "__base__" || cur === "__downloading__" ? cur : null));
+  // The panel's Delete all: every offline region and the base map go, the
+  // routing data stays - it has its own row and its own delete.
+  const runOfflineDeleteAll = async () => {
+    if (offlineBaseMap) {
+      await deleteOfflineBase({ keepRouting: true });
+    } else {
+      for (const r of offlineRegions) await deleteOfflineRegionData(r, { keepRouting: true });
+      setShownRegionId((cur) => (cur === "__downloading__" ? cur : null));
       setTimeout(() => refreshOfflineRegions(), 300);
     }
-    if (isNativeAndroid() && !kept.has("routing")) await confirmDeleteAllRoutingRegions();
-    if (keepRegions && !kept.has("base") && offlineBaseMap) {
-      showToast("Base map kept: the offline regions need it.", 3000);
-    }
+  };
+  const askOfflineDeleteAll = () => {
+    if (!offlineRegions.length && !offlineBaseMap) return;
+    const n = offlineRegions.length;
+    const parts = [
+      n ? `${n} offline region${n === 1 ? "" : "s"}` : null,
+      offlineBaseMap ? "the base map" : null,
+    ].filter(Boolean).join(" and ");
+    setChooser({
+      title: "Delete offline regions?",
+      message: `This deletes ${parts}.${isNativeAndroid() ? " Routing data is kept." : ""}`,
+      cancelText: "Close",
+      options: [{ text: "Delete", role: "destructive", run: runOfflineDeleteAll }],
+    });
   };
 
   // Saved through the same channel whether a new name or a cleared one.
@@ -15572,14 +15517,13 @@ export default function Map() {
               >
                 <IonIcon icon={refreshOutline} />
               </ActionIconButton>
-              {/* Delete all asks what to KEEP - base map, regions, routing
-                  data - and deletes the rest. Greyed with nothing stored. */}
+              {/* Delete all removes the offline regions and the base map,
+                  after asking; routing data stays. Greyed with nothing to
+                  delete. */}
               <ActionIconButton
                 label="Delete all"
-                onClick={() => {
-                  if (offlineRegions.length || offlineBaseMap || routingRegions.length) setOfflineDeleteAllAlert(true);
-                }}
-                className={`action-icon-btn${offlineRegions.length || offlineBaseMap || routingRegions.length ? "" : " panel-filter-off"}`}
+                onClick={askOfflineDeleteAll}
+                className={`action-icon-btn${offlineRegions.length || offlineBaseMap ? "" : " panel-filter-off"}`}
               >
                 <IonIcon icon={trashOutline} />
               </ActionIconButton>
@@ -15810,23 +15754,6 @@ export default function Map() {
           },
           { text: "Close", role: "cancel" },
         ]}
-      />
-      <KeepModal
-        isOpen={offlineDeleteAllAlert}
-        isDark={idMapStyle === "rontomap_streets_dark"}
-        title="Delete all offline data"
-        message="Tick what to keep. Everything else is deleted."
-        rows={[
-          { key: "base", label: "Base map" },
-          { key: "regions", label: "Offline regions" },
-          ...(isNativeAndroid() ? [{ key: "routing", label: "Routing data" }] : []),
-        ]}
-        actionText="Delete"
-        onCancel={() => setOfflineDeleteAllAlert(false)}
-        onConfirm={(kept) => {
-          setOfflineDeleteAllAlert(false);
-          runOfflineDeleteAll(kept);
-        }}
       />
       <IonAlert
         isOpen={offlineBaseDeleteAlert}
@@ -16066,6 +15993,7 @@ export default function Map() {
                   {!!selectedTarget?._hidden && !(detailsActionsOpen || hoveredDetailRow === "header") && (
                     <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
                   )}
+                  {detailDots(detailsActionsOpen || hoveredDetailRow === "header", () => setDetailsActionsOpen(true))}
                   {(detailsActionsOpen || hoveredDetailRow === "header") && (
                     <div className="panel-name-actions">
                       {isPath && (
@@ -16141,6 +16069,7 @@ export default function Map() {
                       <span className="panel-list-name">Sights</span>
                       <span className="panel-list-info">{`${n} sight${n === 1 ? "" : "s"}`}</span>
                     </div>
+                    {detailDots(sightsOpen || hoveredDetailRow === "sights", () => setSightsOpen(true))}
                     {(sightsOpen || hoveredDetailRow === "sights") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
@@ -16264,6 +16193,7 @@ export default function Map() {
                       <span className="panel-list-name">Tracing data</span>
                       <span className="panel-list-info">{`${n} record${n === 1 ? "" : "s"}`}</span>
                     </div>
+                    {detailDots(tracesOpen || hoveredDetailRow === "traces", () => setTracesOpen(true))}
                     {(tracesOpen || hoveredDetailRow === "traces") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
@@ -16312,6 +16242,7 @@ export default function Map() {
                         <span className="panel-list-name">{name}</span>
                         <span className="panel-list-info">{info}</span>
                       </div>
+                      {detailDots(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id, () => setTraceActionsOpenId(rec.id))}
                       {(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
                         <div className="panel-name-actions">
                           <ActionIconButton
@@ -16349,6 +16280,7 @@ export default function Map() {
                     <span className={`panel-description-text${desc ? "" : " empty"}`}>
                       {desc || "No description yet."}
                     </span>
+                    {detailDots(descActionsOpen || hoveredDetailRow === "desc", () => setDescActionsOpen(true))}
                     {(descActionsOpen || hoveredDetailRow === "desc") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
