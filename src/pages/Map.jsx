@@ -4393,11 +4393,17 @@ export default function Map() {
             // fires when the user stops a couple of metres short of it, and never
             // fires at all when the line ends in a zero-length segment, which the
             // closest-point search cannot select.
+            //
+            // The user's raw position is NOT also required to be within that
+            // tolerance of the end point: walking on past the end keeps the
+            // closest point pinned to the end, so the split arrives there while
+            // the user is already beyond it, and a phone's fix often never lands
+            // back within metres of it. Being on-path here (within
+            // OFF_PATH_THRESHOLD of the line) with the split forward-only and
+            // held at any lost point already proves the line was walked.
             if (isTracingPathRef.current) {
-              const end = renderedLine[renderedLine.length - 1];
               const unwalked = haversineDistance([passedCoords[passedCoords.length - 1], ...renderedLine.slice(si + 1)]);
-              const atEnd = unwalked <= TRACE_NEAR_M && haversineDistance([userPos, end]) <= TRACE_NEAR_M;
-              if (atEnd) completeTracingRef.current?.();
+              if (unwalked <= TRACE_NEAR_M) completeTracingRef.current?.();
             }
           }
         }
@@ -9562,6 +9568,21 @@ export default function Map() {
     return { pos: path?.vertices?.[0]?.lngLat ?? null, resuming: false };
   };
 
+  // A trace whose split has already reached the end of the line (the same
+  // along-line test the geolocate handler completes on). A paused trace in this
+  // state has nothing left to walk, so Resume or Pause finish it instead.
+  const traceFullyPassed = () => {
+    if (!isTracingPathRef.current) return false;
+    const passed = passedPathCoordsRef.current;
+    const path = activePathRef.current;
+    if (!path || !passed?.length) return false;
+    let line;
+    try { line = pathHelpersRef.current?.getRenderedLine?.(path); } catch { line = null; }
+    if (!line || line.length < 2) return false;
+    const si = routeSplitIndexRef.current ?? 0;
+    return haversineDistance([passed[passed.length - 1], ...line.slice(si + 1)]) <= TRACE_NEAR_M;
+  };
+
   // Guard for Start/Resume. Returns true when the user is close enough, and
   // toasts the reason when they are not.
   const isUserNearTraceAnchor = (path) => {
@@ -12124,6 +12145,11 @@ export default function Map() {
   const handleStartNavigation = ({ resume = false, startBearing = true } = {}) => {
     const path = activePathRef.current;
     if (!path || path.vertices.length < 2) return;
+    // A paused trace that was already walked to the end just completes.
+    if (resume && traceFullyPassed()) {
+      completeTracing();
+      return;
+    }
     // A trace can only be joined where it left off (or at the path start).
     if (isTracingPathRef.current && !isUserNearTraceAnchor(path)) return;
 
@@ -12230,6 +12256,11 @@ export default function Map() {
   // control, same as during a path recording.
   const handlePauseNavigation = () => {
     if (!isNavigationTrackingRef.current) return;
+    // Pausing a trace that has been walked to the end finishes it instead.
+    if (traceFullyPassed()) {
+      completeTracing();
+      return;
+    }
     if (offPathTimerRef.current) { clearTimeout(offPathTimerRef.current); offPathTimerRef.current = null; }
     isOffPathRef.current = false;
     offPathCoordsRef.current = [];
@@ -14643,7 +14674,7 @@ export default function Map() {
                     // A trace starts (or resumes) only where it is anchored, so
                     // away from that point the button dims; a click still says
                     // why (handleStartNavigation -> isUserNearTraceAnchor).
-                    style={pathVertexCount < 2 || (isTracingPath && !nearTraceAnchor(activePathRef.current)) ? { opacity: 0.3, cursor: "default" } : {}}
+                    style={pathVertexCount < 2 || (isTracingPath && !traceFullyPassed() && !nearTraceAnchor(activePathRef.current)) ? { opacity: 0.3, cursor: "default" } : {}}
                     onClick={() => {
                       if (pathVertexCount < 2) {
                         showToast("Route needs at least 2 points.", 2000);
