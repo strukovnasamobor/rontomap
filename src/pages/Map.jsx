@@ -24,7 +24,6 @@ import {
   radioOutline,
   chevronUpOutline,
   chevronDownOutline,
-  arrowForwardOutline,
   arrowBackOutline,
   locationOutline,
   pinOutline,
@@ -53,6 +52,7 @@ import {
   squareOutline,
   linkOutline,
   documentOutline,
+  ellipsisVerticalOutline,
 } from "ionicons/icons";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDoubleTap } from "use-double-tap";
@@ -713,6 +713,118 @@ function FilterModal({ isOpen, isDark, value, onCancel, onApply }) {
   );
 }
 
+// The one chooser - Add, Share, Save, Import... - as a modal of our own, shaped
+// like FilterModal: the options scroll between a fixed title and a fixed way
+// out, so a long list still fits a phone held sideways (the IonAlert it
+// replaces had no height limit). chooser: { title, options: [{ text, run,
+// role? }], cancelText? } or null; role "destructive" reads red.
+function ChooserModal({ chooser, isDark, onClose, onChoose }) {
+  const isOpen = !!chooser;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+  return (
+    <>
+      <div
+        className="filter-modal-backdrop"
+        onClick={onClose}
+        onContextMenu={(e) => { e.preventDefault(); onClose(); }}
+      />
+      <div className={`filter-modal chooser-modal${isDark ? " filter-modal-dark" : ""}`} role="dialog" aria-modal="true">
+        {chooser.title && <h2 className="filter-modal-header">{chooser.title}</h2>}
+        <div className="filter-modal-rows">
+          {(chooser.options || []).map((o, i) => (
+            <button
+              key={i}
+              type="button"
+              className={`chooser-option${o.role === "destructive" ? " chooser-option-destructive" : ""}`}
+              onClick={() => onChoose(o)}
+            >
+              {o.text}
+            </button>
+          ))}
+        </div>
+        <div className="filter-modal-buttons chooser-buttons">
+          <button type="button" className="filter-modal-button chooser-cancel" onClick={onClose}>
+            {chooser.cancelText ?? "Close"}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// A question answered by ticking what to KEEP, then one action - the offline
+// panel's Delete all. Same card as FilterModal. rows: [{ key, label }]; the
+// answer is the set of ticked keys. Nothing is ticked when it opens.
+function KeepModal({ isOpen, isDark, title, message, rows, actionText, onCancel, onConfirm }) {
+  const [kept, setKept] = useState(() => new Set());
+  useEffect(() => {
+    if (isOpen) setKept(new Set());
+  }, [isOpen]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e) => { if (e.key === "Escape") onCancel(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isOpen, onCancel]);
+
+  if (!isOpen) return null;
+  const toggle = (key) => setKept((cur) => {
+    const next = new Set(cur);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
+  return (
+    <>
+      <div
+        className="filter-modal-backdrop"
+        onClick={onCancel}
+        onContextMenu={(e) => { e.preventDefault(); onCancel(); }}
+      />
+      <div className={`filter-modal${isDark ? " filter-modal-dark" : ""}`} role="dialog" aria-modal="true">
+        <h2 className="filter-modal-header">{title}</h2>
+        <div className="filter-modal-rows">
+          {message && <p className="keep-modal-message">{message}</p>}
+          {rows.map((r) => (
+            <button
+              key={r.key}
+              type="button"
+              className="filter-modal-row"
+              role="checkbox"
+              aria-checked={kept.has(r.key) ? "true" : "false"}
+              onClick={() => toggle(r.key)}
+            >
+              <span className={`filter-modal-box filter-modal-box-${kept.has(r.key) ? "on" : "off"}`} aria-hidden="true">
+                {kept.has(r.key) ? "✓" : ""}
+              </span>
+              <span className="filter-modal-label">{r.label}</span>
+            </button>
+          ))}
+        </div>
+        <div className="filter-modal-buttons">
+          <button type="button" className="filter-modal-button" onClick={onCancel}>
+            Close
+          </button>
+          <button
+            type="button"
+            className="filter-modal-button filter-modal-apply keep-modal-danger"
+            onClick={() => onConfirm(kept)}
+          >
+            {actionText}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 // Create an <ion-icon> DOM element for use in Mapbox map controls.
 function createIonIcon(iconData, size = "20px", color) {
   const el = document.createElement("ion-icon");
@@ -970,6 +1082,10 @@ export default function Map() {
   const [markerMenu, setMarkerMenu] = useState(null); // { marker }
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
   const [mapClickMenu, setMapClickMenu] = useState(null); // { lngLat, x, y }
+  // When the context menu was last closed by a gesture outside it (a drag or a
+  // held press): the release that ends that gesture can reach the map, and the
+  // map's click handler ignores it.
+  const menuClosedAtRef = useRef(0);
   const [isSideMenuOpen, setIsSideMenuOpen] = useState(false);
   const [selectedFeature, setSelectedFeature] = useState(null);
   const [sheetLevel, setSheetLevel] = useState(0);
@@ -1011,11 +1127,9 @@ export default function Map() {
   // the same objects the list and the map hand around, and nothing here
   // outlives the session. (Declared with the picking state below.)
   const [addSelection, setAddSelection] = useState(() => new Set());
-  const [cancelSelectAlert, setCancelSelectAlert] = useState(false);
   // The map's handlers are set up once, so they reach the mode through refs.
   const selectModeRef = useRef(null);
   const toggleAddSelectionRef = useRef(null);
-  const requestLeaveSelectFeaturesRef = useRef(null);
   // Which collection the features list is drilled into; null is the root list.
   // Folders nest to any depth, so this is the leaf of the trail on screen — the
   // list only ever shows one level and the breadcrumb walks back out.
@@ -1135,14 +1249,13 @@ export default function Map() {
   const [deleteAllAlert, setDeleteAllAlert] = useState(false);
   // { collection, count } — only opened for a collection that has members.
   const [deleteCollectionAlert, setDeleteCollectionAlert] = useState(null);
-  // { collection, count, folders } — the "you seem to be clearing this folder
-  // out" offer, raised by the run counter below rather than by any one button.
-  const [deleteContentsAlert, setDeleteContentsAlert] = useState(null);
+  // Deleting a whole selection, when it carries a folder that is not empty:
+  // holds the victims already gathered, so the answer acts on exactly what the
+  // question described. { members, folders }
+  const [deleteSelectionAlert, setDeleteSelectionAlert] = useState(null);
   // Moving something that carries records asks first:
   // { kind: "edit", path, pathCount, sightCount } | { kind: "drag", target, count }
   const [discardRecordsAlert, setDiscardRecordsAlert] = useState(null);
-  // How many features have gone in a row from one folder, { id, count }.
-  const deleteRunRef = useRef({ id: null, count: 0 });
   const [cancelPathAlert, setCancelPathAlert] = useState(false);
   const cancelPathAlertRef = useRef(false);
   const [circuitAlert, setCircuitAlert] = useState(false);
@@ -1217,6 +1330,9 @@ export default function Map() {
   // start button's label changes, from Start to Resume.
   const [isNavigationPaused, setIsNavigationPaused] = useState(false);
   const completeTracingRef = useRef(null);
+  // The record a just-completed trace left, to be shown expanded and selected
+  // once the path's details open (read by the [selectedFeature] effect).
+  const revealTraceRecordRef = useRef(null);
   // Sight visits added by the trace in progress: [{ sight, recId }]. A trace
   // that completes keeps them, a trace that is cancelled records nothing, so
   // they stay claimable until one or the other happens.
@@ -1265,6 +1381,15 @@ export default function Map() {
   // Where a trace lost the path. While it is set, the traced progress is frozen
   // there: the user has to rejoin near it before the trace advances again.
   const traceLostPointRef = useRef(null);
+  // The user's last fix as state, [lng, lat], so the trace controls can dim
+  // when the user is not where they would work. The location control keeps
+  // its own copy for everything else; this one only moves when the fix moves
+  // by more than a metre, so a phone lying still does not re-render the page.
+  const [userFix, setUserFix] = useState(null);
+  const noteUserFix = (lng, lat) => {
+    if (lng == null || lat == null) return;
+    setUserFix((prev) => (prev && haversineDistance([prev, [lng, lat]]) < 1 ? prev : [lng, lat]));
+  };
   const routeTotalDistanceRef = useRef(null);
   // A trace follows the path as it is, so unlike a navigation route it is never
   // editable; the state twin lets the actions bar drop the editing controls.
@@ -1372,23 +1497,27 @@ export default function Map() {
       return new Set();
     }
   });
+  // The offline panel's Delete all, which asks what to keep.
   const [offlineDeleteAllAlert, setOfflineDeleteAllAlert] = useState(false);
-  const [routingDeleteAllAlert, setRoutingDeleteAllAlert] = useState(false);
-  // noteOfflineDelete is declared below the routing handlers, which are
-  // useCallbacks; a ref bridges the gap, as it does for applyFeatureVisibility.
-  const noteOfflineDeleteRef = useRef(null);
-  // Three deletions in a row say what no single button asked: that the user is
-  // clearing the lot. The features list offers the same thing at the same
-  // count (deleteRunRef); this one is separate because offline deletions are
-  // confirmed by a dialog rather than queued with an undo, so there is nothing
-  // to take back and no pending state to read. { kind: "region" | "routing" }.
-  const offlineDeleteRunRef = useRef({ kind: null, count: 0 });
   // Bridge for the map click handler, which is set up once.
   const selectOfflineRegionRef = useRef(null);
   const [selectedRoutingSubId, setSelectedRoutingSubId] = useState(null);
   const [selectedFeatureListRef, setSelectedFeatureListRef] = useState(null);
   // The list row under the mouse, which lights its feature without selecting it.
   const [hoveredListRef, setHoveredListRef] = useState(null);
+  // A screen without hover (a phone, a tablet): rows carry an always-visible
+  // ellipsis that reveals their side actions, since there is no pointer to
+  // rest on them. Followed live, for a tablet that gains or loses a mouse.
+  const [touchUI, setTouchUI] = useState(
+    () => typeof window !== "undefined" && !!window.matchMedia?.("(hover: none)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.("(hover: none)");
+    if (!mq) return;
+    const onChange = () => setTouchUI(mq.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
   const [renameRegionTarget, setRenameRegionTarget] = useState(null);
 
   // Offline routing (Android only) — installed graphs + Geofabrik suggestions
@@ -4045,6 +4174,7 @@ export default function Map() {
         locationControlRef.current._lastPostionLat = lat;
         locationControlRef.current._lastPostionLong = long;
         locationControlRef.current._lastPositionBearing = bearing;
+        noteUserFix(long, lat);
         return;
       }
 
@@ -4113,6 +4243,7 @@ export default function Map() {
       locationControlRef.current._lastPostionLat = lat;
       locationControlRef.current._lastPostionLong = long;
       locationControlRef.current._lastPositionBearing = bearing;
+      noteUserFix(long, lat);
 
       // === Passed Navigation Path Update ===
       if (isNavigationTrackingRef.current && activePathRef.current?.isRoute) {
@@ -4489,6 +4620,12 @@ export default function Map() {
       }
       clickTimer = setTimeout(() => {
         clickTimer = null;
+        // Drawing a region to download: the map is only for moving around
+        // and for the rectangle's handles; nothing opens from a click.
+        if (offlineDownloadModeRef.current) return;
+        // The release that closed the context menu (by a drag or a held
+        // press) is not a click on the map.
+        if (Date.now() - menuClosedAtRef.current < 700) return;
         if (geocoderOpenRef.current) return;
         if (locationControlRef.current?.isTrackingBearing()) return;
         if (pathClickHandledRef.current) return;
@@ -4561,13 +4698,9 @@ export default function Map() {
             if (!showFeaturesListRef.current) setSheetLevel(preferredSheetLevel.current);
             return;
           }
-          // Bare map, while picking: the list must not close under the user's
-          // feet with a selection in it, so this asks - the same question the
-          // Close action asks, since both mean "give up picking".
-          if (selectModeRef.current) {
-            requestLeaveSelectFeaturesRef.current?.();
-            return;
-          }
+          // Bare map, while picking: nothing happens. The list stays open with
+          // its selection; leaving is the panel's Close.
+          if (selectModeRef.current) return;
           // Empty-map click:
           //  1. Feature panel open (list or details view) → close it.
           //  2. Offline maps panel open → close it.
@@ -4670,6 +4803,7 @@ export default function Map() {
     mapRef.current.on("contextmenu", (e) => {
       if (isPathModeRef.current) return;
       if (isEmbeddedRef.current) return;
+      if (offlineDownloadModeRef.current) return;
       if (featureMenuOpenedRef.current) return;
       if (geocoderOpenRef.current) return;
       if (rightMouseMoved) {
@@ -4710,6 +4844,7 @@ export default function Map() {
           if (isPathModeRef.current) return;
           if (featureMenuOpenedRef.current) return;
           if (isEmbeddedRef.current) return;
+          if (offlineDownloadModeRef.current) return;
           longPressHandledRef.current = true;
           // Suppress the map click that follows touchend
           if (clickTimer) {
@@ -5588,6 +5723,12 @@ export default function Map() {
       !p.isFinished || p === activePath || p === shownFeature || p === shownFeature?._sightPath;
     const exemptMarker = (m) =>
       m === shownFeature || (!!m._sightPath && exemptPath(m._sightPath));
+    // While the offline maps panel is open the regions are all there is to
+    // see: every feature is off the map, save a path being drawn or recorded,
+    // or the live route - blanking what the user is in the middle of would be
+    // worse than one thing too many.
+    const offlineOpen = !!showOfflineMapsPanelRef.current;
+    const liveOnly = (p) => !p.isFinished || p === activePath;
     for (const m of markersRef.current) {
       const isSight = !!m._sightPath;
       // A sight has no mode of its own, so it follows its path's - the list
@@ -5602,14 +5743,16 @@ export default function Map() {
         || !!m._pendingDelete
         || inHiddenCollection(owner)
         || (outOfScope(owner) && !exemptMarker(m))
-        || (isSight && (!!m._sightPath._hidden || !!m._sightPath._pendingDelete));
+        || (isSight && (!!m._sightPath._hidden || !!m._sightPath._pendingDelete))
+        || (offlineOpen && !(isSight && liveOnly(m._sightPath)));
       const el = m.getElement();
       if (el) el.style.display = hidden ? "none" : "";
     }
     for (const p of pathsRef.current) {
       const hidden = !filter.paths || !pathModeAllowed(filter, p) || !!p._hidden || !!p._pendingDelete
         || inHiddenCollection(p)
-        || (outOfScope(p) && !exemptPath(p));
+        || (outOfScope(p) && !exemptPath(p))
+        || (offlineOpen && !liveOnly(p));
       const vis = hidden ? "none" : "visible";
       if (map.getLayer(p.layerId)) map.setLayoutProperty(p.layerId, "visibility", vis);
       if (map.getLayer(`${p.layerId}-hit`)) map.setLayoutProperty(`${p.layerId}-hit`, "visibility", vis);
@@ -6035,11 +6178,10 @@ export default function Map() {
           const el = m.getElement();
           const singled = m === selectedOne || m === hoveredOne;
           if (solo ? singled : !pathOnly) {
-            // Selected beats hovered on the same sight, so resting on it does
-            // not quieten it. Without anything singled out the sight is just
-            // part of the open path, which glows orange whole.
-            el.classList.add(!solo ? "feature-glow"
-              : m === selectedOne ? "feature-glow-blue" : "feature-glow-grey");
+            // A revealed or hovered sight is only being looked at: grey.
+            // Without anything singled out the sight is just part of the open
+            // path, which glows orange whole.
+            el.classList.add(!solo ? "feature-glow" : "feature-glow-grey");
             glowEls.push(el);
           }
           const wasDraggable = m.isDraggable();
@@ -6103,7 +6245,14 @@ export default function Map() {
       && selectedFeature?.type === "path"
       && selectedFeature.path === prev.marker._sightPath;
     setSightsOpen(backFromOwnSight);
-    setTracesOpen(false);
+    const revealId = revealTraceRecordRef.current;
+    revealTraceRecordRef.current = null;
+    if (revealId && selectedFeature?.type === "path" && selectedFeature.path?._traces?.some((r) => r.id === revealId)) {
+      setTracesOpen(true);
+      setTraceActionsOpenId(revealId);
+    } else {
+      setTracesOpen(false);
+    }
     if (!selectedFeature || !mapRef.current) return;
     if (skipNextDetailsZoomRef.current) {
       skipNextDetailsZoomRef.current = false;
@@ -6128,6 +6277,37 @@ export default function Map() {
       setOpenFeaturesList(false);
     }
   }, [markerMenu, mapClickMenu, isSideMenuOpen]);
+
+  // The map's context menu belongs to the point and the screen it was opened
+  // on: turning the phone, resizing the window or pressing Escape closes it
+  // rather than leaving it pinned to a spot that no longer means anything.
+  useEffect(() => {
+    if (!mapClickMenu) return;
+    const close = () => {
+      longPressHandledRef.current = false;
+      setMapClickMenu(null);
+    };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    // The panels sit above the menu's overlay, so a press there (dragging a
+    // panel's handle, swiping it, tapping a row) never reaches the overlay's
+    // own close. Catch it on the way down instead.
+    const onPress = (e) => {
+      const t = e.target;
+      if (t?.closest?.(".marker-menu") || t?.closest?.(".marker-menu-overlay")) return;
+      menuClosedAtRef.current = Date.now();
+      close();
+    };
+    window.addEventListener("resize", close);
+    window.addEventListener("orientationchange", close);
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("orientationchange", close);
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPress, true);
+    };
+  }, [mapClickMenu]);
 
   // A closed list keeps no selected or hovered row.
   useEffect(() => {
@@ -6188,7 +6368,8 @@ export default function Map() {
     // openCollectionId and selectedFeature are both read through refs inside,
     // so they have to be listed here or the map would keep drawing the level
     // the user has just left, or hide the feature they have just opened.
-  }, [featListFilter, featuresVersion, openCollectionId, selectedFeature, applyFeatureVisibility]);
+    // The offline panel takes every feature off the map while it is open.
+  }, [featListFilter, featuresVersion, openCollectionId, selectedFeature, showOfflineMapsPanel, applyFeatureVisibility]);
 
   // Clear routing sub-selection when the offline panel closes.
   useEffect(() => {
@@ -6360,6 +6541,16 @@ export default function Map() {
       document.removeEventListener("touchstart", onDocDown);
     };
   }, [detailsActionsOpen, descActionsOpen, traceActionsOpenId, sightActionsOpen]);
+
+  // A selected tracing record - notably the one a completed trace just left -
+  // is brought into view in the details list.
+  useEffect(() => {
+    if (!traceActionsOpenId) return;
+    const id = setTimeout(() => {
+      document.querySelector(".panel-trace-record.panel-list-item-active")?.scrollIntoView({ block: "nearest" });
+    }, 350);
+    return () => clearTimeout(id);
+  }, [traceActionsOpenId]);
 
   useEffect(() => {
     if (!selectedFeatureListRef) return;
@@ -7273,6 +7464,35 @@ export default function Map() {
     bumpFeaturesVersion();
   };
 
+  // "Delete everything ticked." Neither of the two above fits: deleting a
+  // collection has one folder at its root and deleting contents keeps one,
+  // while a selection has no single target at all - only a flat set of folders
+  // and a flat set of features, gathered from wherever in the tree they were
+  // ticked. Paths before markers for the usual reason: performDeletePath pulls
+  // the path's sights out of markersRef, so a sight deleted first would be
+  // deleted twice.
+  const performDeleteSelection = (pending) => {
+    const { members = [], folders = [] } = pending;
+    const doomedIds = new Set(folders.map((c) => c._id));
+    // Worked out BEFORE the folders leave collectionsRef: afterwards the chain
+    // up from where the user is standing cannot be walked any more.
+    const openId = openCollectionIdRef.current ?? null;
+    let fallback = openId;
+    if (openId && doomedIds.has(openId)) {
+      const surviving = collectionPath(openId).filter((c) => !doomedIds.has(c._id));
+      fallback = surviving.length ? surviving[surviving.length - 1]._id : null;
+    }
+    members.forEach((f) => { delete f._pendingDelete; });
+    members.filter((f) => f.vertices).forEach((pp) => performDeletePath(pp));
+    members.filter((f) => !f.vertices).forEach((m) => performDeleteMarker(m));
+    folders.forEach((c) => { delete c._pendingDelete; });
+    const doomed = new Set(folders);
+    collectionsRef.current = collectionsRef.current.filter((c) => !doomed.has(c));
+    if (fallback !== openId) setOpenCollectionId(fallback);
+    persistSavedFeaturesRef.current?.();
+    bumpFeaturesVersion();
+  };
+
   const commitPendingDelete = () => {
     const pending = pendingDeleteRef.current;
     if (!pending) return;
@@ -7281,6 +7501,7 @@ export default function Map() {
     delete pending.target._pendingDelete;
     if (pending.type === "collection") performDeleteCollection(pending);
     else if (pending.type === "contents") performDeleteContents(pending);
+    else if (pending.type === "selection") performDeleteSelection(pending);
     else if (pending.type === "path") performDeletePath(pending.target);
     // "sights" acts on the path's sights, never on the path: the members are
     // the victims. performDeleteMarker also strips each from path.sights.
@@ -7297,13 +7518,10 @@ export default function Map() {
     if (pending.timerId) clearTimeout(pending.timerId);
     pendingDeleteRef.current = null;
     delete pending.target._pendingDelete;
-    // Putting one back says the opposite of wanting them all gone, so the run
-    // that would raise the "clear this folder out" offer starts over.
-    deleteRunRef.current = { id: null, count: 0 };
     if (pending.type === "sights") {
       pending.members.forEach((m) => { delete m._pendingDelete; });
     }
-    if (pending.type === "contents") {
+    if (pending.type === "contents" || pending.type === "selection") {
       pending.members.forEach((f) => { delete f._pendingDelete; });
       (pending.folders || []).forEach((c) => { delete c._pendingDelete; });
       // The pending state reads as deleted to persistSavedFeatures, so an
@@ -7366,6 +7584,17 @@ export default function Map() {
       members.forEach((f) => { f._pendingDelete = true; });
       folders.forEach((c) => { c._pendingDelete = true; });
     }
+    if (type === "selection") {
+      // There is no one victim, so the caller passes a stand-in as the target
+      // purely to give the shared machinery something to flag, and hands the
+      // real victims in opts. Already gathered and de-duplicated by
+      // selectionVictims - this only has to mark them.
+      delete target._pendingDelete;
+      folders = (opts.folders || []).filter((c) => !c._pendingDelete);
+      members = (opts.members || []).filter((f) => !f._pendingDelete);
+      members.forEach((f) => { f._pendingDelete = true; });
+      folders.forEach((c) => { c._pendingDelete = true; });
+    }
     if (type === "collection") {
       if (opts.cascade) {
         // The whole subtree: hiding and deleting both mean "everything beneath
@@ -7411,6 +7640,12 @@ export default function Map() {
       : type === "sights" ? `${members.length} sight${members.length === 1 ? "" : "s"}`
       : type === "collection" ? "Collection"
       : type === "contents" ? "Collection contents"
+      // The toast names what actually went, which for a selection is the only
+      // way to say it: "Selection" would be true of one marker and of a tree.
+      : type === "selection" ? [
+        folders.length ? `${folders.length} collection${folders.length === 1 ? "" : "s"}` : null,
+        members.length ? `${members.length} feature${members.length === 1 ? "" : "s"}` : null,
+      ].filter(Boolean).join(" and ")
       : "Marker";
     // ms = 0: the pending-delete timer above owns this toast's lifetime, but it
     // still has to cancel any auto-clear left over from an earlier message.
@@ -7419,30 +7654,6 @@ export default function Map() {
       action: { label: "Undo", onClick: undoPendingDelete },
       __undo: token,
     }, 0);
-
-    // Three features in a row out of one folder reads as clearing it out, so
-    // offer to finish the job. Counted here rather than in the list so the
-    // detail panel's delete is part of the same run. Only a real folder can be
-    // cleared — at the root "everything in here" is every feature there is,
-    // which is a different question and has its own dialog.
-    if (type === "marker" || type === "sight" || type === "path") {
-      const run = deleteRunRef.current;
-      const home = (target._sightPath ?? target)._collectionId ?? null;
-      run.count = run.id === home ? run.count + 1 : 1;
-      run.id = home;
-      const collection = home ? collectionsRef.current.find((c) => c._id === home) : null;
-      if (run.count >= 3 && collection) {
-        const { markers, paths } = subtreeFeatures(home);
-        const left = [...markers, ...paths].filter((f) => !f._pendingDelete).length;
-        const subFolders = collectionSubtree(home)
-          .filter((c) => c !== collection && !c._pendingDelete).length;
-        // Worth asking only while something is actually left to delete.
-        if (left > 0 || subFolders > 0) {
-          deleteRunRef.current = { id: null, count: 0 };
-          setDeleteContentsAlert({ collection, count: left, folders: subFolders });
-        }
-      }
-    }
   };
 
   const pendingImportRef = useRef(null);
@@ -8257,17 +8468,25 @@ export default function Map() {
     setOpenCollectionId(back);
   };
 
-  // The way out of an opened link or file: keep it (at the root or in a
-  // folder) or throw it away.
-  const handleLeaveOpenedSource = () => {
+  // Import mode's Import: keep what the link or file brought, loose at the
+  // root or in a folder of its own.
+  const handleImportOpenedSourceChooser = () => {
     setChooser({
-      title: "Leave",
+      title: "Import",
       cancelText: "Cancel",
       options: [
         { text: "Save to root", run: importOpenedSourceToRoot },
         { text: "Save in folder", run: () => setImportFolderAlert(true) },
-        { text: "Discard and return", run: discardOpenedSource },
       ],
+    });
+  };
+
+  // Import mode's Close: throwing the opened link or file away is asked first.
+  const handleCloseImport = () => {
+    setChooser({
+      title: "Discard imported features?",
+      cancelText: "Cancel",
+      options: [{ text: "Discard", role: "destructive", run: discardOpenedSource }],
     });
   };
 
@@ -8553,14 +8772,6 @@ export default function Map() {
     const target = deleteCollectionAlert?.collection;
     setDeleteCollectionAlert(null);
     if (target) queueDelete(target, "collection", { cascade });
-  };
-
-  const confirmDeleteContents = () => {
-    const target = deleteContentsAlert?.collection;
-    setDeleteContentsAlert(null);
-    // queueDelete commits whichever delete is still pending first, so the third
-    // feature is gone for good before this one's own undo window opens.
-    if (target) queueDelete(target, "contents");
   };
 
   // === Saved-feature persistence (localStorage) ===
@@ -9369,6 +9580,26 @@ export default function Map() {
     return true;
   };
 
+  // The same questions asked quietly, for dimming the controls that would
+  // refuse. A missing fix counts as "not near": the click then explains why.
+  const nearLngLat = (pos) =>
+    !!userFix && !!pos && haversineDistance([userFix, pos]) <= TRACE_NEAR_M;
+  const nearTraceAnchor = (path) => !!path && nearLngLat(traceAnchorPos(path).pos);
+  const nearPath = (path) => {
+    if (!userFix || !path) return false;
+    const h = pathHelpersRef.current;
+    let line = null;
+    try { line = h?.getRenderedLine?.(path); } catch { line = null; }
+    if (!line || line.length < 2) line = (path.vertices || []).map((v) => v.lngLat).filter(Boolean);
+    if (line.length === 0) return false;
+    if (line.length === 1) return nearLngLat(line[0]);
+    return nearLngLat(h.closestPointOnLine(line, userFix));
+  };
+  const nearPoint = (target) => {
+    const p = target?.getLngLat?.();
+    return !!p && nearLngLat([p.lng, p.lat]);
+  };
+
   // Entering trace mode asks nothing of the user's position: the trace can be
   // laid out from anywhere and walked to. Only Start checks that the user is at
   // the start point, and says so if they are not.
@@ -9759,56 +9990,57 @@ export default function Map() {
     };
   };
 
-  // Hovering a row with a mouse lights its feature and shows its side actions.
-  // The first click - or tap, touch having no hover - selects the row: a blue
-  // row, the feature lit blue, and the map zoomed out until it is clear of the
-  // panel. What the SECOND click does depends on how fast it came: a double
-  // click opens the feature or enters the folder, a slower one flies to it.
-  // Moving the map leaves the selection alone.
+  // REVEALING a row: its side actions show, its feature glows grey and the map
+  // zooms out until it is clear of the panel. A mouse reveals by hovering (the
+  // zoom waits for the pointer to rest, see hoverRevealProps); touch, having
+  // no hover, by the row's ellipsis button. A click on the row itself opens it.
+  // Moving the map leaves the revealed row alone.
   const selectFeatureListRow = (row) => {
     setSelectedFeatureListRef(row.ref);
     const coords = rowMapCoords(row);
     if (coords.length) zoomOutToFitCoords(coords);
   };
 
-  // While picking, a row means different things by kind:
-  //  - a FOLDER is ticked by a click, with its whole subtree, and OPENED by a
-  //    double click, which takes that tick back so it opens unselected;
-  //  - a FEATURE behaves as it does in the ordinary list - the first click
-  //    frames it, a slower second click flies to it - and is ticked by its own
-  //    side action instead, so looking at something is never the same gesture
-  //    as choosing it;
-  //  - a SIGHT can be looked at the same way but never ticked: it has no
-  //    collection of its own and travels with its path.
-  // While picking, a click never ticks: ticking is the Select action's job, so
-  // that choosing something is not a side effect of pointing at it.
-  //  - a FOLDER follows the ordinary list: the first click selects it, which
-  //    brings up the forward arrow saying what the next one will do, and the
-  //    second opens it. Walking into a folder is how the list reaches a
-  //    destination for Move or Copy, and it must not happen by accident on the
-  //    way past.
-  //  - a FEATURE frames itself (zoom out only, never panning), so the user can
-  //    see what they are about to tick. Nothing opens: a detail panel would
-  //    abandon the mode and the selection with it.
+  // While picking, a click on a FOLDER opens it - walking into folders is how
+  // the list reaches a destination for Move or Copy - and its tick box ticks
+  // it. A click on a FEATURE ticks it (or unticks it). Nothing opens a detail
+  // panel: that would abandon the mode and the selection with it.
   const handlePickRowClick = (row) => {
-    if (row.type === "collection" && selectedFeatureListRef === row.ref) {
+    if (row.type === "collection") {
       openFeatureListItem(row);
       return;
     }
-    selectFeatureListRow(row);
+    toggleAddSelection(row.ref);
   };
 
-  // Two clicks, no clock: the first selects and frames the row, the second
-  // opens it - a feature's detail panel, or the folder itself. The
-  // double-click window is gone, and with it the slow second click that flew
-  // to a feature; flying is the detail panel's rocket, where it is spelled out.
+  // A click opens: a feature's detail panel, or the folder itself. Revealing
+  // the side actions is the hover's (mouse) or the ellipsis's (touch) job.
   const handleRowClick = (row) => {
-    if (selectedFeatureListRef !== row.ref) {
-      selectFeatureListRow(row);
-      return;
-    }
     openFeatureListItem(row);
   };
+
+  // Mouse hover reveals a row's actions and grey glow at once, and after the
+  // pointer has rested a moment zooms the map out to the row's feature - so
+  // sweeping across the list does not shake the map. Shared by the list's rows
+  // (setHover = setHoveredListRef) and the offline panel's.
+  const hoverZoomTimerRef = useRef(null);
+  const HOVER_ZOOM_MS = 300;
+  const hoverRevealProps = (key, coordsOf, setHover) => ({
+    onPointerEnter: (e) => {
+      if (e.pointerType !== "mouse") return;
+      setHover(key);
+      clearTimeout(hoverZoomTimerRef.current);
+      hoverZoomTimerRef.current = setTimeout(() => {
+        const coords = coordsOf();
+        if (coords.length) zoomOutToFitCoords(coords);
+      }, HOVER_ZOOM_MS);
+    },
+    onPointerLeave: (e) => {
+      if (e.pointerType !== "mouse") return;
+      clearTimeout(hoverZoomTimerRef.current);
+      setHover((cur) => (cur === key ? null : cur));
+    },
+  });
 
   // The lit state of the list's rows, held here rather than set and unset by
   // the handlers, so it can never outlive its row. Only while the list is what
@@ -9842,12 +10074,10 @@ export default function Map() {
       greys.forEach((ref) => cleanups.push(glowFeature(ref, "feature-glow-grey")));
       return () => cleanups.forEach((c) => c());
     }
-    if (selectedFeatureListRef) {
-      cleanups.push(glowFeature(selectedFeatureListRef, "feature-glow-blue"));
-    }
-    if (hoveredListRef && hoveredListRef !== selectedFeatureListRef) {
-      cleanups.push(glowFeature(hoveredListRef, "feature-glow-grey"));
-    }
+    // Outside picking, revealed (by the ellipsis) and hovered rows are both
+    // only being looked at: grey. Blue is kept for ticked.
+    new Set([selectedFeatureListRef, hoveredListRef].filter(Boolean))
+      .forEach((ref) => cleanups.push(glowFeature(ref, "feature-glow-grey")));
     return () => cleanups.forEach((c) => c());
   }, [selectedFeatureListRef, hoveredListRef, showFeaturesList, selectedFeature, selectMode, addSelection]);
 
@@ -9855,19 +10085,18 @@ export default function Map() {
   // row. The lighting is the panel's own glow effect, which narrows to the
   // hovered or selected sight instead of the whole path; the sights of an open
   // path are already movable.
+  // As a list row: a click opens the sight. Revealing its actions (grey glow,
+  // map fitted) is the hover's or, on touch, the ellipsis's job.
   const handleSightRowClick = (sight) => {
-    // As a list row: the first click selects and frames it, the second opens
-    // it. No timing here either.
-    if (sightActionsOpen !== sight) {
-      setSightActionsOpen(sight);
-      const ll = sight.getLngLat();
-      zoomOutToFitCoords([[ll.lng, ll.lat]]);
-      return;
-    }
     openSightRow(sight);
   };
 
-  // Shared by the row click and the row's own Open action.
+  const revealSightRow = (sight) => {
+    setSightActionsOpen(sight);
+    const ll = sight.getLngLat();
+    zoomOutToFitCoords([[ll.lng, ll.lat]]);
+  };
+
   const openSightRow = (sight) => {
     resetRowClick();
     setSightActionsOpen(null);
@@ -10231,23 +10460,60 @@ export default function Map() {
     setHoveredListRef(null);
   };
 
+  // Close: the mode ends and the ticks are dropped, without asking. The list
+  // stays put: there is no folder the mode came from any more.
   const leaveSelectFeatures = () => {
-    // The list stays put: there is no folder the mode came from any more.
     setSelectMode(false);
     setAddSelection(new Set());
-    setCancelSelectAlert(false);
   };
 
-  // Close, and an empty-map click, both ask - but only when there is something
-  // to lose. The list stays open at the folder the adding was started from.
-  const requestLeaveSelectFeatures = () => {
-    if (addSelection.size === 0) {
-      leaveSelectFeatures();
+  // Everything the ticks come to, as two flat sets. topLevelPicks has already
+  // dropped anything whose parent is ticked as well, so a folder and the things
+  // inside it cannot both arrive - and the Sets make a second pass harmless.
+  // A ticked PATH goes in alone: performDeletePath takes its sights with it. A
+  // sight ticked without its path goes in on its own, as the marker it would
+  // have become anywhere else.
+  const selectionVictims = () => {
+    const members = new Set();
+    const folders = new Set();
+    for (const r of topLevelPicks) {
+      if (r._isCollection) {
+        collectionSubtree(r._id).forEach((c) => folders.add(c));
+        const { markers, paths } = subtreeFeatures(r._id);
+        [...markers, ...paths].forEach((f) => members.add(f));
+      } else {
+        members.add(r);
+      }
+    }
+    return { members: [...members], folders: [...folders] };
+  };
+
+  const runDeleteSelection = (victims) => {
+    if (!victims.members.length && !victims.folders.length) return;
+    queueDelete({}, "selection", victims);
+    // What was ticked is gone; the mode is still what the user is doing, so it
+    // stays, with nothing in it. The toolbar greys itself out again on its own.
+    setAddSelection(new Set());
+  };
+
+  const handleDeleteSelection = () => {
+    if (!topLevelPicks.length) return;
+    const victims = selectionVictims();
+    // Asked for exactly the reason a row's own Delete asks (deleteFromListItem):
+    // a folder with something in it takes more than it names. A selection of
+    // plain features - or of empty folders - goes on the undo toast alone, the
+    // same as deleting one of them from its row.
+    const takesMore = topLevelPicks.some((r) => {
+      if (!r._isCollection) return false;
+      const { markers, paths } = subtreeFeatures(r._id);
+      return markers.length + paths.length > 0 || collectionSubtree(r._id).length > 1;
+    });
+    if (takesMore) {
+      setDeleteSelectionAlert(victims);
       return;
     }
-    setCancelSelectAlert(true);
+    runDeleteSelection(victims);
   };
-  requestLeaveSelectFeaturesRef.current = requestLeaveSelectFeatures;
 
   // Everything the list is showing right now, ticked - a folder bringing its
   // whole subtree and a path its sights, as either does when ticked by hand.
@@ -10480,8 +10746,23 @@ export default function Map() {
   // What the selection's Share and Export carry: every ticked feature, plus
   // every ticked folder's WHOLE subtree and the folders themselves. The
   // topmost-pick rule de-duplicates, a folder's contents being ticked with it.
-  const collectSelection = () => {
-    const picks = topLevelPicks;
+  const collectSelection = () =>
+    collectPicks(topLevelPicks, (sm) => addSelection.has(sm), "selection");
+
+  // The list's own Share: what is LISTED right now, the filter included. A
+  // listed folder brings its whole subtree, a listed path all of its sights;
+  // a sight listed under its listed path is not a pick of its own.
+  const collectListed = () => {
+    const refs = featuresListItems.map((row) => row.ref);
+    const listed = new Set(refs);
+    const picks = refs.filter((r) => !(r._sightPath && listed.has(r._sightPath)));
+    const name = collectionPath(openCollectionIdRef.current).slice(-1)[0]?.name;
+    return collectPicks(picks, () => true, name || "features");
+  };
+
+  // picks: features and folders, topmost only. keepSight(sight) says which of
+  // a path's sights go with it.
+  const collectPicks = (picks, keepSight, fallbackName) => {
     const folders = [];
     const markers = [];
     const paths = [];
@@ -10506,7 +10787,7 @@ export default function Map() {
     const prunedPath = (path) => {
       const sights = path.sights || [];
       if (!sights.length) return path;
-      const kept = sights.filter((sm) => addSelection.has(sm));
+      const kept = sights.filter(keepSight);
       return kept.length === sights.length ? path : { ...path, sights: kept };
     };
     const take = (f) => {
@@ -10532,8 +10813,38 @@ export default function Map() {
       // Only a payload that carries folders is held to the two formats that can
       // say what a folder is.
       scope: folders.length ? { type: "collection" } : { type: "all" },
-      baseName: (one && (one.name || one._markerName)) || "selection",
+      baseName: (one && (one.name || one._markerName)) || fallbackName,
     };
+  };
+
+  const shareCollected = async (collect) => {
+    const { data } = collect();
+    const url = await uploadShareFeatures(data);
+    if (url) shareOrCopy({ url, kind: "Link" });
+  };
+  const embedCollected = async (collect) => {
+    const { data } = collect();
+    const url = await uploadShareFeatures(data);
+    if (url) shareOrCopy({ text: buildEmbedCode(url), kind: "Embed code" });
+  };
+  const exportCollected = (collect) => {
+    const { data, scope, baseName } = collect();
+    if (data.markers.length === 0 && data.paths.length === 0) {
+      showToast("No features to export.", 2000);
+      return;
+    }
+    setExportAlert({ data, scope, baseName });
+  };
+
+  const openShareListedChooser = () => {
+    setChooser({
+      title: "Share listed features",
+      options: [
+        { text: "Copy link to listed features", run: () => shareCollected(collectListed) },
+        { text: "Copy embed code for listed features", run: () => embedCollected(collectListed) },
+        { text: "Export listed features to file", run: () => exportCollected(collectListed) },
+      ],
+    });
   };
 
   const handleShareSelectionLink = async () => {
@@ -10573,11 +10884,8 @@ export default function Map() {
       options: [
         { text: `Move selection to ${name}`, run: handleSaveSelection },
         { text: `Copy selection to ${name}`, run: handleCopySelection },
-        // No Delete here: this chooser is about FILING what is ticked, and a
-        // destructive action does not belong in it. Deleting is the row's own
-        // action, one thing at a time.
-        { text: "Discard selection", run: leaveSelectFeatures },
       ],
+      cancelText: "Cancel",
     });
     // Both ways of filing turn such a sight into a marker, so the question
     // comes before the choice between them.
@@ -10684,6 +10992,9 @@ export default function Map() {
       ll = opts.overrideLngLat;
     }
     setMapClickMenu(null);
+    // From the map's context menu the path is drawn on the map itself, so the
+    // panels make way for it.
+    if (fromContextMenu) closeAllPanels();
 
     // Finish any active unfinished path
     if (activePathRef.current && !activePathRef.current.isFinished) {
@@ -10998,6 +11309,7 @@ export default function Map() {
         userLat = pos.coords.latitude;
         ctrl._lastPostionLong = userLng;
         ctrl._lastPostionLat = userLat;
+        noteUserFix(userLng, userLat);
       } catch (err) {
         showToast("Could not get your location.", 2000);
         handleStopPathRecording();
@@ -11569,7 +11881,15 @@ export default function Map() {
     const lngLat = mapClickMenu.lngLat;
     setMapClickMenu(null);
     if (!lngLat) return;
+    closeAllPanels();
     startNavigation([lngLat.lng, lngLat.lat]);
+  };
+
+  // The features list, a feature's details and the offline panel all go.
+  const closeAllPanels = () => {
+    setSelectedFeature(null);
+    setOpenFeaturesList(false);
+    setShowOfflineMapsPanel(false);
   };
 
   const handleTracePath = () => {
@@ -11712,6 +12032,7 @@ export default function Map() {
         userLat = pos.coords.latitude;
         ctrl._lastPostionLong = userLng;
         ctrl._lastPostionLat = userLat;
+        noteUserFix(userLng, userLat);
         if (pos.coords.heading) ctrl._lastPositionBearing = pos.coords.heading;
       } catch (err) {
         showToast("Could not get your location.", 2000);
@@ -12158,14 +12479,16 @@ export default function Map() {
     // Read the path and the clock before the teardown, which clears both.
     const path = activePathRef.current;
     const startedAt = traceStartTimeRef.current;
+    let recId = null;
     if (path && startedAt != null) {
       const finishedAt = Date.now();
       const paused =
         tracePauseAccumulatedRef.current +
         (tracePauseStartRef.current ? finishedAt - tracePauseStartRef.current : 0);
       if (!path._traces) path._traces = [];
+      recId = generateFeatureId();
       path._traces.push({
-        id: generateFeatureId(),
+        id: recId,
         name: formatDateYMD(new Date(startedAt)),
         startedAt,
         finishedAt,
@@ -12182,6 +12505,14 @@ export default function Map() {
     // and snapping, and the path would come back blue on the next start.
     if (path) persistSavedFeatures();
     bumpFeaturesVersion();
+    // Show what was just recorded: the path's details, its tracing data
+    // expanded and the new record selected.
+    if (path) {
+      revealTraceRecordRef.current = recId;
+      setOpenFeaturesList(false);
+      setSheetLevel(preferredSheetLevel.current);
+      setSelectedFeature({ type: "path", path });
+    }
     showToast("Tracing completed.", 3000);
   };
   // Reached from the geolocate handler, which is wired up once at map setup.
@@ -12700,19 +13031,13 @@ export default function Map() {
     try {
       await OfflineRouting.deleteRoutingData({ regionId });
       refreshRoutingRegions();
-      noteOfflineDeleteRef.current?.(
-        "routing",
-        routingRegions.filter((r) => r.id !== regionId).length,
-      );
     } catch (err) {
       console.warn("deleteRoutingData failed", err);
     }
-  }, [refreshRoutingRegions, routingRegions]);
+  }, [refreshRoutingRegions]);
 
-  // Every installed routing region, offered after three deletions in a row.
+  // Every installed routing region - the panel's Delete all, unless kept.
   const confirmDeleteAllRoutingRegions = useCallback(async () => {
-    setRoutingDeleteAllAlert(false);
-    offlineDeleteRunRef.current = { kind: null, count: 0 };
     if (!isNativeAndroid()) return;
     for (const r of routingRegions) {
       await OfflineRouting.deleteRoutingData({ regionId: r.id }).catch(() => {});
@@ -13012,8 +13337,11 @@ export default function Map() {
     showToast("Map view prepared for offline maps.", 3000);
   };
 
+  // Every panel makes way for the rectangle; the map then takes no clicks or
+  // right-clicks until the region is downloaded or cancelled.
   const handleStartOfflineDownload = () => {
-    setShowOfflineMapsPanel(false);
+    closeAllPanels();
+    setMapClickMenu(null);
     setIsOfflineDownloadMode(true);
   };
 
@@ -13306,17 +13634,12 @@ export default function Map() {
     if (!map || !showOfflineMapsPanel) return;
     const SRC = "offline-regions";
     const LAYERS = ["offline-regions-fill", "offline-regions-glow", "offline-regions-line"];
-    // Only unhidden regions are ever drawn, so the filter's Unhidden decides
-    // whether there are any rectangles at all - the map shows what the list
-    // shows, as it does for features.
-    const regions = featListFilter.unhidden
-      ? offlineRegions.filter(
-        // A stopped download left its rectangle behind as a row, not as a
-        // thing on the map: there are no tiles under it. Hidden regions are
-        // off the map as they always were.
-        (r) => !hiddenRegionIds.has(r.id) && r.incomplete !== "stopped",
-      )
-      : [];
+    const regions = offlineRegions.filter(
+      // A stopped download left its rectangle behind as a row, not as a
+      // thing on the map: there are no tiles under it. Hidden regions are
+      // off the map as they always were.
+      (r) => !hiddenRegionIds.has(r.id) && r.incomplete !== "stopped",
+    );
     if (downloadingRegion) regions.push({ ...downloadingRegion, id: "__downloading__" });
     const data = {
       type: "FeatureCollection",
@@ -13374,7 +13697,7 @@ export default function Map() {
       map.off("style.load", draw);
       map.off("idle", draw);
     };
-  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId, featListFilter.unhidden]);
+  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId]);
 
   // Inside a rectangle the pointer turns to the alias cursor: a click there
   // selects that region rather than closing the panel.
@@ -13585,20 +13908,6 @@ export default function Map() {
     });
   };
 
-  // A run of deletions of one kind. Counting resets whenever the kind changes,
-  // and the offer fires once - the counter is cleared as it is raised, so
-  // saying no does not re-ask on the next deletion.
-  const noteOfflineDelete = (kind, leftAfter) => {
-    const run = offlineDeleteRunRef.current;
-    run.count = run.kind === kind ? run.count + 1 : 1;
-    run.kind = kind;
-    if (run.count < 3 || leftAfter <= 0) return;
-    offlineDeleteRunRef.current = { kind: null, count: 0 };
-    if (kind === "region") setOfflineDeleteAllAlert(true);
-    else setRoutingDeleteAllAlert(true);
-  };
-  noteOfflineDeleteRef.current = noteOfflineDelete;
-
   const confirmDeleteOfflineRegion = async (region) => {
     if (!region) {
       setOfflineDeleteAlert(null);
@@ -13608,18 +13917,39 @@ export default function Map() {
     if (shownRegionId === region.id) setShownRegionId(null);
     setOfflineDeleteAlert(null);
     setTimeout(() => refreshOfflineRegions(), 300);
-    // offlineRegions still holds the one just deleted; the refresh is 300ms
-    // away, so the count has to allow for it here.
-    noteOfflineDelete("region", offlineRegions.filter((r) => r.id !== region.id).length);
   };
 
-  // Every region goes; the base map stays, as each new region needs it anyway.
-  const confirmDeleteAllOfflineRegions = async () => {
-    setOfflineDeleteAllAlert(false);
-    offlineDeleteRunRef.current = { kind: null, count: 0 };
-    for (const r of offlineRegions) await deleteOfflineRegionData(r);
-    setShownRegionId((cur) => (cur === "__base__" || cur === "__downloading__" ? cur : null));
-    setTimeout(() => refreshOfflineRegions(), 300);
+  // The base map, and with it every region - their tiles sit on top of it.
+  const deleteOfflineBase = async () => {
+    if (isNativeAndroid()) {
+      try { await TileDownload.deleteBase(); } catch {}
+      for (const r of offlineRegions) {
+        try { await OfflineRouting.deleteRoutingData({ regionId: r.id }); } catch {}
+      }
+    } else {
+      const sw = await getActiveServiceWorker();
+      if (sw) sw.postMessage({ type: "DELETE_BASE_MAP" });
+    }
+    setShownRegionId((cur) => (cur === "__downloading__" ? cur : null));
+    setTimeout(() => refreshOfflineRegions(), 500);
+  };
+
+  // The panel's Delete all: everything not ticked to keep goes. Regions live on
+  // the base map, so keeping regions keeps the base map with them.
+  const runOfflineDeleteAll = async (kept) => {
+    const keepRegions = kept.has("regions");
+    const keepBase = kept.has("base") || keepRegions;
+    if (!keepBase && offlineBaseMap) {
+      await deleteOfflineBase();
+    } else if (!keepRegions) {
+      for (const r of offlineRegions) await deleteOfflineRegionData(r);
+      setShownRegionId((cur) => (cur === "__base__" || cur === "__downloading__" ? cur : null));
+      setTimeout(() => refreshOfflineRegions(), 300);
+    }
+    if (isNativeAndroid() && !kept.has("routing")) await confirmDeleteAllRoutingRegions();
+    if (keepRegions && !kept.has("base") && offlineBaseMap) {
+      showToast("Base map kept: the offline regions need it.", 3000);
+    }
   };
 
   // Saved through the same channel whether a new name or a cleared one.
@@ -13632,12 +13962,6 @@ export default function Map() {
       if (sw) sw.postMessage({ type: "RENAME_REGION", regionId: target.id, name });
     }
   };
-
-  // A run belongs to one visit to the panel: leaving it and coming back later
-  // is not a run of three.
-  useEffect(() => {
-    if (!showOfflineMapsPanel) offlineDeleteRunRef.current = { kind: null, count: 0 };
-  }, [showOfflineMapsPanel]);
 
   const handleCancelDownload = async () => {
     // A base map download is cancelled by its own id: it never passes through
@@ -13670,6 +13994,14 @@ export default function Map() {
   // A question with two answers is not a menu with a way out: Circular path and
   // Attach to path keep Ionic's own plain two-button look.
   const plainAlertClass = idMapStyle === "rontomap_streets_dark" ? "alert-dark" : "";
+
+  // Import mode: the features list is standing in an opened link or file.
+  // What it holds is only looked at until imported, so nothing is added to it,
+  // its rows keep only Hide/Show, and its rows do not start selecting.
+  const inImportMode = !!collectionPath(openCollectionId)[0]?._openedSource;
+  // The context menu's create entries are off while picking and while
+  // importing.
+  const menuNoAdd = selectMode || inImportMode;
 
   return (
     <PageFixedLayout name="map">
@@ -13853,14 +14185,31 @@ export default function Map() {
           { text: "Close", role: "cancel" },
         ]}
       />
+      {/* One question, no keep/delete choice: ticking a folder in selection
+          mode ticks everything under it, so the ticks have already answered
+          it. The message names the whole damage, sub-folders included. */}
       <IonAlert
-        isOpen={cancelSelectAlert}
+        isOpen={!!deleteSelectionAlert}
         cssClass={alertClass()}
-        onDidDismiss={() => setCancelSelectAlert(false)}
-        header="Cancel selecting"
-        message={`${addSelection.size} selected feature${addSelection.size === 1 ? "" : "s"} ${addSelection.size === 1 ? "is" : "are"} forgotten. Nothing is moved, copied or deleted.`}
+        onDidDismiss={() => setDeleteSelectionAlert(null)}
+        header="Delete selected"
+        message={(() => {
+          const { members = [], folders = [] } = deleteSelectionAlert || {};
+          const parts = [];
+          if (folders.length) parts.push(`${folders.length} ${folders.length === 1 ? "collection" : "collections"}`);
+          if (members.length) parts.push(`${members.length} ${members.length === 1 ? "feature" : "features"}`);
+          return `This deletes ${parts.join(" and ")}.`;
+        })()}
         buttons={[
-          { text: "Discard selection", role: "destructive", handler: leaveSelectFeatures },
+          {
+            text: "Delete",
+            role: "destructive",
+            handler: () => {
+              const victims = deleteSelectionAlert;
+              setDeleteSelectionAlert(null);
+              if (victims) runDeleteSelection(victims);
+            },
+          },
           { text: "Close", role: "cancel" },
         ]}
       />
@@ -13899,23 +14248,6 @@ export default function Map() {
             role: "destructive",
             handler: () => confirmDeleteCollection(true),
           },
-          { text: "Close", role: "cancel" },
-        ]}
-      />
-      <IonAlert
-        isOpen={!!deleteContentsAlert}
-        cssClass={alertClass()}
-        onDidDismiss={() => setDeleteContentsAlert(null)}
-        header="Delete collection contents"
-        message={(() => {
-          const { collection, count = 0, folders = 0 } = deleteContentsAlert || {};
-          const parts = [];
-          if (folders) parts.push(`${folders} ${folders === 1 ? "collection" : "collections"}`);
-          if (count) parts.push(`${count} ${count === 1 ? "feature" : "features"}`);
-          return `Delete the remaining ${parts.join(" and ")} in "${collection?.name || "Collection"}"? The collection itself stays.`;
-        })()}
-        buttons={[
-          { text: "Delete", role: "destructive", handler: confirmDeleteContents },
           { text: "Close", role: "cancel" },
         ]}
       />
@@ -14015,28 +14347,21 @@ export default function Map() {
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
       />
-      <IonAlert
-        isOpen={!!chooser}
-        // choice-alert is what the chooser styling hooks onto; alert-dark stays so
-        // the shared dark-wrapper rules keep applying.
-        cssClass={alertClass()}
-        // The choice is remembered and run from HERE, not from the button
-        // handler: a choice that opens another overlay would otherwise start it
-        // while this one is still dismissing, putting two on screen.
-        onDidDismiss={() => {
+      <ChooserModal
+        chooser={chooser}
+        isDark={idMapStyle === "rontomap_streets_dark"}
+        onClose={() => setChooser(null)}
+        // The choice runs only once the chooser is gone: most choices open an
+        // overlay of their own, and two must never be on screen at once.
+        onChoose={(o) => {
           setChooser(null);
-          const run = pendingChoiceRef.current;
-          pendingChoiceRef.current = null;
-          run?.();
+          pendingChoiceRef.current = o.run;
+          setTimeout(() => {
+            const run = pendingChoiceRef.current;
+            pendingChoiceRef.current = null;
+            run?.();
+          }, 0);
         }}
-        header={chooser?.title ?? ""}
-        buttons={[
-          ...(chooser?.options || []).map((o) => ({
-            text: o.text,
-            handler: () => { pendingChoiceRef.current = o.run; },
-          })),
-          { text: chooser?.cancelText ?? "Close", role: "cancel" },
-        ]}
       />
       <RenameModal
         isOpen={importFolderAlert}
@@ -14213,7 +14538,44 @@ export default function Map() {
         <>
           <div
             className="marker-menu-overlay"
+            // Anything done outside the menu closes it: a click, the start of
+            // a drag, a press held down, a wheel turn. (Resize, rotation and
+            // Escape are handled in an effect.) The overlay still takes the
+            // gesture itself, so a click that only meant "close" never lands
+            // on the map underneath and opens something else.
+            onPointerDown={(e) => {
+              if (e.button === 2) return;
+              const start = { x: e.clientX, y: e.clientY };
+              const close = () => {
+                longPressHandledRef.current = false;
+                // The release that ends this gesture can land on the map once
+                // the overlay is gone; it belongs to closing, not to the map.
+                menuClosedAtRef.current = Date.now();
+                setMapClickMenu(null);
+              };
+              const timer = setTimeout(close, 400);
+              const onMove = (ev) => {
+                if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6) done(true);
+              };
+              const done = (shouldClose) => {
+                clearTimeout(timer);
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                window.removeEventListener("pointercancel", onUp);
+                if (shouldClose) close();
+              };
+              // A plain click is closed by onClick below, which also keeps
+              // that click off the map.
+              const onUp = () => done(false);
+              window.addEventListener("pointermove", onMove);
+              window.addEventListener("pointerup", onUp);
+              window.addEventListener("pointercancel", onUp);
+            }}
             onClick={() => {
+              longPressHandledRef.current = false;
+              setMapClickMenu(null);
+            }}
+            onWheel={() => {
               longPressHandledRef.current = false;
               setMapClickMenu(null);
             }}
@@ -14243,15 +14605,17 @@ export default function Map() {
                 about filing what already exists, and a new marker would arrive
                 in the middle of it. The camera entries stay - looking around
                 for what to pick is exactly what one does here. */}
-            {!selectMode && <button onClick={handleAddMarkerHere}>Add marker here</button>}
-            {!selectMode && mapClickMenu.path && <button onClick={handleAddSight}>Add sight here</button>}
-            {!selectMode && <button onClick={handleCreatePath}>Create path here</button>}
+            {/* Nor while an opened link or file is being looked at: what it
+                holds is not the user's yet, so nothing is added to it. */}
+            {!menuNoAdd && <button onClick={handleAddMarkerHere}>Add marker here</button>}
+            {!menuNoAdd && mapClickMenu.path && <button onClick={handleAddSight}>Add sight here</button>}
+            {!menuNoAdd && <button onClick={handleCreatePath}>Create path here</button>}
             {/* No "here": every other entry acts on the clicked point, but a
                 recording starts from the user's live position and ignores it.
                 Hidden while one is running, as the side menu's entry is - it
                 swaps to "Stop path recording" there, which has no business in a
                 menu about a place. */}
-            {!isRecordingTrack && !selectMode && <button onClick={handleRecordPath}>Record path</button>}
+            {!isRecordingTrack && !menuNoAdd && <button onClick={handleRecordPath}>Record path</button>}
           </div>
         </>
       )}
@@ -14276,7 +14640,10 @@ export default function Map() {
                 {isNavigationMode ? (
                   <button
                     className="start-btn"
-                    style={pathVertexCount < 2 ? { opacity: 0.3, cursor: "default" } : {}}
+                    // A trace starts (or resumes) only where it is anchored, so
+                    // away from that point the button dims; a click still says
+                    // why (handleStartNavigation -> isUserNearTraceAnchor).
+                    style={pathVertexCount < 2 || (isTracingPath && !nearTraceAnchor(activePathRef.current)) ? { opacity: 0.3, cursor: "default" } : {}}
                     onClick={() => {
                       if (pathVertexCount < 2) {
                         showToast("Route needs at least 2 points.", 2000);
@@ -14420,9 +14787,9 @@ export default function Map() {
             </div>
             <div className="panel-actions">
               {selectMode ? (
-                // The whole row belongs to the one job while picking: no Add,
-                // no Share, no Offline - save what is ticked, find more of it,
-                // or give up.
+                // Picking: Save · Sort · Sort · Share · Select all · Delete
+                // selected · Close. Close always leaves the mode, dropping the
+                // ticks without asking - the folders are walked by the crumb.
                 <>
                   {/* Save: where the ticked things GO is asked here, not when
                       the mode started, so the list can be walked to the
@@ -14442,7 +14809,6 @@ export default function Map() {
                     <IonIcon icon={textOutline} />
                     {sortField === "name" && <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
                   </ActionIconButton>
-                  {/* The offline slot becomes the selection's own Share. */}
                   <ActionIconButton
                     label={topLevelPicks.length === 0 ? "Nothing selected" : "Share selected features"}
                     onClick={() => { if (topLevelPicks.length) openShareSelectionChooser(); }}
@@ -14452,59 +14818,52 @@ export default function Map() {
                   </ActionIconButton>
                   {/* One button for both, reading the rows ON SCREEN: an empty
                       box while something there is still unticked, a ticked one
-                      once they all are - and then it clears the lot. The same
-                      slot that turns the mode on in the ordinary row. */}
+                      once they all are - and then it clears the lot. */}
                   <ActionIconButton
                     label={allListedTicked ? "Deselect all" : "Select all"}
                     onClick={() => { if (allListedTicked) setAddSelection(new Set()); else selectAllListed(); }}
                   >
                     <IonIcon icon={allListedTicked ? checkboxOutline : squareOutline} />
                   </ActionIconButton>
-                  {/* The same Filter, in the same slot, as the ordinary list:
-                      it narrows what is listed to pick from, and Select all
-                      then takes exactly what is left on screen. */}
+                  {/* Greyed with nothing ticked, like Save and Share. */}
                   <ActionIconButton
-                    label={featuresFiltered ? "Filter (on)" : "Filter"}
-                    onClick={() => setFilterAlert(true)}
+                    label={topLevelPicks.length === 0 ? "Nothing selected" : "Delete selected"}
+                    onClick={() => { if (topLevelPicks.length) handleDeleteSelection(); }}
+                    className={`action-icon-btn${topLevelPicks.length ? "" : " panel-filter-off"}`}
                   >
-                    <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
+                    <IonIcon icon={trashOutline} />
                   </ActionIconButton>
-                  {/* One slot, as in the ordinary list: inside a folder it is
-                      the way out of THAT folder - walking up a level, still
-                      picking - and only at the root does it mean "give up",
-                      where it asks. There is always a level to leave first.
-                      An opened link or file is the root while it is open. */}
-                  {openCollection && !openCollection._openedSource ? (
-                    <ActionIconButton
-                      label="Up one collection"
-                      onClick={() => openCollectionAt(openCollection._parentId ?? null)}
-                    >
-                      <IonIcon icon={arrowBackOutline} />
-                    </ActionIconButton>
-                  ) : (
-                    <ActionIconButton label="Close" onClick={requestLeaveSelectFeatures}>
-                      <IonIcon icon={closeOutline} />
-                    </ActionIconButton>
-                  )}
+                  <ActionIconButton label="Close" onClick={leaveSelectFeatures}>
+                    <IonIcon icon={closeOutline} />
+                  </ActionIconButton>
                 </>
               ) : (
               <>
-              <ActionIconButton
-                label="Add"
-                onClick={() => setChooser({
-                  title: "Add",
-                  options: [
-                    { text: "New marker", run: handleAddMarkerAtCenter },
-                    { text: "New path", run: () => handleCreatePath({ overrideLngLat: getUnobstructedCenterLL() }) },
-                    { text: "Record path", run: handleRecordPath },
-                    { text: "Import features from file", run: handleImportFeatures },
-                    { text: "Import features by link", run: () => setImportLinkAlert(true) },
-                    { text: "New collection", run: handleCreateCollection },
-                  ],
-                })}
-              >
-                <IonIcon icon={addOutline} />
-              </ActionIconButton>
+              {/* Import mode (an opened link or file) puts Import where Add is:
+                  nothing is added to what is only being looked at, and keeping
+                  it is the first thing on offer. */}
+              {inImportMode ? (
+                <ActionIconButton label="Import" onClick={handleImportOpenedSourceChooser}>
+                  <IonIcon icon={downloadOutline} />
+                </ActionIconButton>
+              ) : (
+                <ActionIconButton
+                  label="Add"
+                  onClick={() => setChooser({
+                    title: "Add",
+                    options: [
+                      { text: "New marker", run: handleAddMarkerAtCenter },
+                      { text: "New path", run: () => handleCreatePath({ overrideLngLat: getUnobstructedCenterLL() }) },
+                      { text: "Record path", run: handleRecordPath },
+                      { text: "Import features from file", run: handleImportFeatures },
+                      { text: "Import features by link", run: () => setImportLinkAlert(true) },
+                      { text: "New collection", run: handleCreateCollection },
+                    ],
+                  })}
+                >
+                  <IonIcon icon={addOutline} />
+                </ActionIconButton>
+              )}
               <ActionIconButton label={`Sort by distance${sortField === "dist" ? (sortDir === "asc" ? " (nearest)" : " (farthest)") : ""}`} onClick={() => toggleFeatListSort("dist")}>
                 <IonIcon icon={radioOutline} />
                 {sortField === "dist" && <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
@@ -14513,47 +14872,39 @@ export default function Map() {
                 <IonIcon icon={textOutline} />
                 {sortField === "name" && <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
-              {/* Offline moves left, and the share slot becomes the way INTO
-                  selection mode - a ticked box, the mark of the thing it leads
-                  to rather than a box reporting its own state (nothing is
-                  ticked yet; there is no selection to report). Sharing and
-                  exporting live there now: tick what should travel (the same
-                  slot then selects everything) and the selection's own Share
-                  carries it. */}
+              {/* Share carries what is LISTED - the filter narrows it. */}
+              <ActionIconButton
+                label={items.length === 0 ? "Nothing listed" : "Share listed features"}
+                onClick={() => { if (items.length) openShareListedChooser(); }}
+                className={`action-icon-btn${items.length ? "" : " panel-filter-off"}`}
+              >
+                <IonIcon icon={shareSocialOutline} />
+              </ActionIconButton>
               <ActionIconButton label="Offline map" onClick={handleOpenOfflineMaps}>
                 <IonIcon icon={globeOutline} />
               </ActionIconButton>
-              <ActionIconButton label="Select features" onClick={() => startSelectFeatures()}>
-                <IonIcon icon={checkboxOutline} />
-              </ActionIconButton>
-              {/* The four show/hide toggles that used to sit here are one
-                  Filter now, and it sits last before the way out - the same
-                  slot it holds in the other two panels. */}
               <ActionIconButton
                 label={featuresFiltered ? "Filter (on)" : "Filter"}
                 onClick={() => setFilterAlert(true)}
               >
                 <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
               </ActionIconButton>
-              {/* Inside a folder this slot is the way out of it: one level up,
-                  the same back arrow the detail panel returns with. The list is
-                  closed from the root, where there is nothing left to leave.
-                  An opened link or file stands in for the root, and there the
-                  way out asks whether to keep what it brought. */}
-              {openCollection?._openedSource ? (
-                <ActionIconButton label="Back" onClick={handleLeaveOpenedSource}>
-                  <IonIcon icon={arrowBackOutline} />
-                </ActionIconButton>
-              ) : openCollection ? (
-                <ActionIconButton
-                  label="Up one collection"
-                  onClick={() => openCollectionAt(openCollection._parentId ?? null)}
-                >
-                  <IonIcon icon={arrowBackOutline} />
+              {/* The way out. Importing: Close, which asks before throwing the
+                  opened link or file away. Otherwise always Back - one level
+                  up inside a folder, and at the root there is no level left,
+                  so it stays in place, greyed (the list closes from the map or
+                  by swiping). */}
+              {inImportMode ? (
+                <ActionIconButton label="Close" onClick={handleCloseImport}>
+                  <IonIcon icon={closeOutline} />
                 </ActionIconButton>
               ) : (
-                <ActionIconButton label="Close" onClick={closeFeaturePanel}>
-                  <IonIcon icon={closeOutline} />
+                <ActionIconButton
+                  label={openCollection ? "Up one collection" : "At the top"}
+                  onClick={() => { if (openCollection) openCollectionAt(openCollection._parentId ?? null); }}
+                  className={`action-icon-btn${openCollection ? "" : " panel-filter-off"}`}
+                >
+                  <IonIcon icon={arrowBackOutline} />
                 </ActionIconButton>
               )}
               </>
@@ -14587,24 +14938,14 @@ export default function Map() {
                   // canTickForAdd says the same thing for the map and for
                   // Select all.
                   const tickable = !!selectMode;
-                  const rowBlue = selectMode ? ticked : selected;
-                  // While picking, the first click frames the row rather than
-                  // choosing it, and that has to show: grey, the colour the
-                  // pointer gives, as against the blue of TICKED. Ticked wins -
-                  // a row is either chosen or merely being looked at.
-                  const rowGrey = !!selectMode && selected && !ticked;
-                  // On a mouse the pointer is enough to show what can be done
-                  // with a row; selecting it is for keeping them there. The
-                  // blue tint and the blue glow stay with `selected` alone, so
-                  // hovering never says "selected".
-                  // While picking, a ticked row keeps its actions in view too:
-                  // the tick is undone from the same place it was made, without
-                  // hunting for it again - which on a touch screen is the
-                  // difference between a reversible choice and a stuck one.
-                  // Gated on tickable so a sight shown blue by its path does
-                  // not open an empty strip.
-                  const showActions = selected || row.ref === hoveredListRef
-                    || (ticked && tickable);
+                  // Blue is TICKED, and only while picking. A row revealed by
+                  // its ellipsis is merely being looked at: grey, the colour
+                  // the pointer gives. Ticked wins.
+                  const rowBlue = ticked;
+                  const rowGrey = selected && !ticked;
+                  // Side actions show on a revealed row: hovered with a mouse,
+                  // or opened by the ellipsis on touch.
+                  const showActions = selected || row.ref === hoveredListRef;
                   // A sight is out of sight with its path, as the path is with
                   // its folders.
                   const rowHidden = !!row.ref._hidden || ancestorsHidden
@@ -14614,13 +14955,13 @@ export default function Map() {
                       className={`panel-list-item${rowBlue ? " panel-list-item-selected" : ""}${rowGrey ? " panel-list-item-active" : ""}${rowHidden ? " panel-list-item-hidden" : ""}`}
                       // Indented under its path, as in the path's own panel.
                       style={isSight ? { paddingLeft: 28 } : undefined}
-                      onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoveredListRef(row.ref); }}
-                      onPointerLeave={(e) => { if (e.pointerType === "mouse") setHoveredListRef((cur) => (cur === row.ref ? null : cur)); }}
-                      // The long press is the other way into selection mode,
-                      // alongside the action row's checkbox - and the only one
-                      // that needs no trip to the toolbar. It brings
-                      // onPointerDown with it, noteRowPointer included.
-                      {...rowLongPressProps(row.ref)}
+                      {...hoverRevealProps(row.ref, () => rowMapCoords(row), setHoveredListRef)}
+                      // Long press / right-click is a way into selection mode,
+                      // alongside the row's own Select action. Not while
+                      // importing: what is only being looked at is not picked.
+                      {...(inImportMode
+                        ? { onPointerDown: noteRowPointer, onContextMenu: (e) => e.preventDefault() }
+                        : rowLongPressProps(row.ref))}
                       onClick={() => {
                         if (selectMode) { handlePickRowClick(row); return; }
                         handleRowClick(row);
@@ -14653,21 +14994,6 @@ export default function Map() {
                       )}
                       {selectMode && (
                         <>
-                          {/* Going into a folder to find more: shown once the
-                              row is pointed at or selected, and placed to the
-                              LEFT of the tick so the tick never moves - it is
-                              the one button that is always in the same place.
-                              It is also what the row's second click does, said
-                              out loud, which on touch is otherwise an unmarked
-                              second tap. */}
-                          {isCollection && (selected || row.ref === hoveredListRef) && (
-                            <ActionIconButton
-                              label="Open collection"
-                              onClick={(e) => { e.stopPropagation(); openFeatureListItem(row); }}
-                            >
-                              <IonIcon icon={arrowForwardOutline} />
-                            </ActionIconButton>
-                          )}
                           {/* The tick is ALWAYS there while picking: it is what
                               the mode is for, and a choice that has to be
                               hunted for by hovering is a choice the user cannot
@@ -14692,7 +15018,30 @@ export default function Map() {
                           )}
                         </>
                       )}
-                      {showActions && !selectMode && (
+                      {/* Touch: the ellipsis is always there while the row's
+                          actions are not - a tap on it reveals them, with the
+                          grey glow and the map fitted to the feature. A tap on
+                          the row itself opens it. */}
+                      {touchUI && !selectMode && !showActions && (
+                        <ActionIconButton
+                          label="Show actions"
+                          onClick={(e) => { e.stopPropagation(); selectFeatureListRow(row); }}
+                        >
+                          <IonIcon icon={ellipsisVerticalOutline} />
+                        </ActionIconButton>
+                      )}
+                      {/* Importing: only Hide / Show. What an opened link or
+                          file holds is not the user's yet, so it is not
+                          renamed, copied, deleted or picked. */}
+                      {showActions && !selectMode && inImportMode && (
+                        <ActionIconButton
+                          label={row.ref._hidden ? `Show ${row.type}` : `Hide ${row.type}`}
+                          onClick={(e) => { e.stopPropagation(); handleFeatureToggleVisibility(row); }}
+                        >
+                          <IonIcon icon={row.ref._hidden ? eyeOffOutline : eyeOutline} />
+                        </ActionIconButton>
+                      )}
+                      {showActions && !selectMode && !inImportMode && (
                         <>
                           {row.type === "path" && (
                             <ActionIconButton
@@ -14734,13 +15083,14 @@ export default function Map() {
                           >
                             <IonIcon icon={row.ref._hidden ? eyeOffOutline : eyeOutline} />
                           </ActionIconButton>
-                          {/* What a click on the row does, spelled out — on
-                              touch that is otherwise a second, unmarked tap. */}
+                          {/* Rightmost: into selection mode with this row
+                              ticked - the same as a long press or right-click,
+                              said out loud. */}
                           <ActionIconButton
-                            label={`Open ${row.type}`}
-                            onClick={(e) => { e.stopPropagation(); openFeatureListItem(row); }}
+                            label={`Select ${row.type}`}
+                            onClick={(e) => { e.stopPropagation(); startSelectFeatures(row.ref); }}
                           >
-                            <IonIcon icon={arrowForwardOutline} />
+                            <IonIcon icon={checkboxOutline} />
                           </ActionIconButton>
                         </>
                       )}
@@ -14826,9 +15176,8 @@ export default function Map() {
         // yet, so the row has to be allowed into the sort on the strength of
         // the download alone - otherwise it would appear from nowhere when the
         // download finished.
-        // The base map cannot be hidden, so it answers to Unhidden.
         const baseSortItem =
-          (offlineBaseMap || baseDownloading) && featListFilter.unhidden
+          offlineBaseMap || baseDownloading
             ? {
                 __isBase: true,
                 name: "Base map",
@@ -14839,12 +15188,8 @@ export default function Map() {
         // A hidden region stays LISTED and dimmed, exactly as a hidden feature
         // does in the features list - the row is where the eye to unhide it
         // lives, so taking the row away was taking the way back with it. It is
-        // off the map, and off the list only when the filter says hidden ones
-        // are not wanted - the same Hidden / Unhidden pair as features.
-        const regionItems = offlineRegions.filter(
-          (r) => r.id !== downloadingRegion?.id
-            && (hiddenRegionIds.has(r.id) ? featListFilter.hidden : featListFilter.unhidden),
-        );
+        // off the map only. (This panel has no filter.)
+        const regionItems = offlineRegions.filter((r) => r.id !== downloadingRegion?.id);
         let sortedRegions;
         // By name, Base map and Routing data are not regions to be sorted in
         // among the rest: they head the list, in name order for the direction,
@@ -14885,9 +15230,14 @@ export default function Map() {
         });
         // Region and base rows follow the features list: the mouse over a row
         // lights its rectangle grey, a click or tap selects it.
+        // Hover reveals at once and zooms to the region once the pointer rests;
+        // the base map, covering the world, has nothing to zoom to.
         const regionRowProps = (r) => ({
-          onPointerEnter: (e) => { if (e.pointerType === "mouse") setHoveredRegionId(r.id); },
-          onPointerLeave: (e) => { if (e.pointerType === "mouse") setHoveredRegionId((cur) => (cur === r.id ? null : cur)); },
+          ...hoverRevealProps(
+            r.id,
+            () => (r.id === "__base__" || !r.north ? [] : regionMapCoords(r)),
+            setHoveredRegionId,
+          ),
           onPointerDown: noteRowPointer,
           onContextMenu: (e) => e.preventDefault(),
           onClick: () => selectOfflineRegion(r),
@@ -14941,8 +15291,17 @@ export default function Map() {
                   <IonIcon icon={closeOutline} />
                 </ActionIconButton>
               </div>
+            ) : !regionActionsShown("__base__") ? (
+              touchUI && (
+                <ActionIconButton
+                  label="Show actions"
+                  onClick={(e) => { e.stopPropagation(); setShownRegionId("__base__"); }}
+                >
+                  <IonIcon icon={ellipsisVerticalOutline} />
+                </ActionIconButton>
+              )
             ) : (
-              regionActionsShown("__base__") && (
+              (
                 <>
                   <ActionIconButton
                     label="Update base map"
@@ -15168,11 +15527,6 @@ export default function Map() {
                 <IonIcon icon={timeOutline} />
                 {offSortField === "date" && <IonIcon icon={offSortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
-              {/* Hide all regions and Delete all regions used to stand here.
-                  Hiding is the filter's business now - it can say more than a
-                  single toggle could - and deleting the lot is offered when the
-                  user has just deleted three in a row, which is when they mean
-                  it. */}
               <ActionIconButton
                 label={updatingAllRegions ? "Updating all…" : "Update all"}
                 onClick={() => {
@@ -15187,21 +15541,21 @@ export default function Map() {
               >
                 <IonIcon icon={refreshOutline} />
               </ActionIconButton>
+              {/* Delete all asks what to KEEP - base map, regions, routing
+                  data - and deletes the rest. Greyed with nothing stored. */}
               <ActionIconButton
-                label={featuresFiltered ? "Filter (on)" : "Filter"}
-                onClick={() => setFilterAlert(true)}
+                label="Delete all"
+                onClick={() => {
+                  if (offlineRegions.length || offlineBaseMap || routingRegions.length) setOfflineDeleteAllAlert(true);
+                }}
+                className={`action-icon-btn${offlineRegions.length || offlineBaseMap || routingRegions.length ? "" : " panel-filter-off"}`}
               >
-                <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
+                <IonIcon icon={trashOutline} />
               </ActionIconButton>
-              {/* This panel took the features list's place to open, so leaving
-                  it means going back there rather than onto a bare map - the
-                  same return the detail panel offers, at the folder the list
-                  was left standing in. */}
-              <ActionIconButton
-                label="Back to features"
-                onClick={() => { setShowOfflineMapsPanel(false); openListAt(openCollectionId); }}
-              >
-                <IonIcon icon={arrowBackOutline} />
+              {/* No Filter here: while this panel is open the features are off
+                  the map, and the regions are all there is to see. */}
+              <ActionIconButton label="Close" onClick={() => setShowOfflineMapsPanel(false)}>
+                <IonIcon icon={closeOutline} />
               </ActionIconButton>
             </div>
             <div className="panel-list-items">
@@ -15265,14 +15619,7 @@ export default function Map() {
               ))}
               {pinnedOfflineRows}
               {sortedRegions.length === 0 && !(pinByName && baseSortItem) && !downloadingRegion && queuedDownloads.length === 0 ? (
-                // An empty list has to say WHICH kind of empty it is, as the
-                // features list does: the filter can now empty this panel, and
-                // "no offline maps yet" would read as the regions having gone.
-                <div className="panel-list-empty">
-                  {offlineRegions.length > 0 || offlineBaseMap
-                    ? "Offline maps are hidden by filters."
-                    : "No offline maps yet."}
-                </div>
+                <div className="panel-list-empty">No offline maps yet.</div>
               ) : (
                 sortedRegions.map((r) =>
                   r.__isBase ? (
@@ -15305,6 +15652,18 @@ export default function Map() {
                           it is empty, and there is nothing to unhide. */}
                       {hiddenRegionIds.has(r.id) && !r.incomplete && !regionActionsShown(r.id) && (
                         <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
+                      )}
+                      {touchUI && !regionActionsShown(r.id) && (
+                        <ActionIconButton
+                          label="Show actions"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShownRegionId(r.id);
+                            zoomOutToFitCoords(regionMapCoords(r));
+                          }}
+                        >
+                          <IonIcon icon={ellipsisVerticalOutline} />
+                        </ActionIconButton>
                       )}
                       {regionActionsShown(r.id) && (
                         r.incomplete ? (
@@ -15421,27 +15780,22 @@ export default function Map() {
           { text: "Close", role: "cancel" },
         ]}
       />
-      <IonAlert
+      <KeepModal
         isOpen={offlineDeleteAllAlert}
-        cssClass={alertClass()}
-        onDidDismiss={() => setOfflineDeleteAllAlert(false)}
-        header="Delete all regions?"
-        message={`This removes the cached tiles of all ${offlineRegions.length} offline region${offlineRegions.length === 1 ? "" : "s"}, and their offline routing data (Android). The base map is kept.`}
-        buttons={[
-          { text: "Delete", role: "destructive", handler: confirmDeleteAllOfflineRegions },
-          { text: "Close", role: "cancel" },
+        isDark={idMapStyle === "rontomap_streets_dark"}
+        title="Delete all offline data"
+        message="Tick what to keep. Everything else is deleted."
+        rows={[
+          { key: "base", label: "Base map" },
+          { key: "regions", label: "Offline regions" },
+          ...(isNativeAndroid() ? [{ key: "routing", label: "Routing data" }] : []),
         ]}
-      />
-      <IonAlert
-        isOpen={routingDeleteAllAlert}
-        cssClass={alertClass()}
-        onDidDismiss={() => setRoutingDeleteAllAlert(false)}
-        header="Delete all routing data?"
-        message={`This removes the offline routing data of all ${routingRegions.length} installed region${routingRegions.length === 1 ? "" : "s"}. The offline maps themselves are kept.`}
-        buttons={[
-          { text: "Delete", role: "destructive", handler: confirmDeleteAllRoutingRegions },
-          { text: "Close", role: "cancel" },
-        ]}
+        actionText="Delete"
+        onCancel={() => setOfflineDeleteAllAlert(false)}
+        onConfirm={(kept) => {
+          setOfflineDeleteAllAlert(false);
+          runOfflineDeleteAll(kept);
+        }}
       />
       <IonAlert
         isOpen={offlineBaseDeleteAlert}
@@ -15454,17 +15808,8 @@ export default function Map() {
             text: "Delete all",
             role: "destructive",
             handler: async () => {
-              if (isNativeAndroid()) {
-                try { await TileDownload.deleteBase(); } catch {}
-                for (const r of offlineRegions) {
-                  try { await OfflineRouting.deleteRoutingData({ regionId: r.id }); } catch {}
-                }
-              } else {
-                const sw = await getActiveServiceWorker();
-                if (sw) sw.postMessage({ type: "DELETE_BASE_MAP" });
-              }
               setOfflineBaseDeleteAlert(false);
-              setTimeout(() => refreshOfflineRegions(), 500);
+              await deleteOfflineBase();
             },
           },
           { text: "Close", role: "cancel" },
@@ -15559,9 +15904,22 @@ export default function Map() {
                         tracing it; on a marker or a sight it notes that you were
                         here, which only works from where the feature actually
                         is - see recordVisit. */}
+                    {/* Dimmed away from the feature. A dimmed marker or sight
+                        still answers with recordVisit's own toast and records
+                        nothing; a dimmed path says so and opens the trace
+                        anyway - it can be walked to, and Start stays dimmed
+                        until the user is at its start. */}
                     <ActionIconButton
                       label={isPath ? "Trace path" : `Record visit to ${featureNoun}`}
-                      onClick={isPath ? () => handleFeatureTrace() : () => recordVisit(selectedTarget)}
+                      className={`action-icon-btn${(isPath ? nearPath(selectedFeature?.path) : nearPoint(selectedTarget)) ? "" : " panel-filter-off"}`}
+                      onClick={isPath
+                        ? () => {
+                            if (!nearPath(selectedFeature?.path)) {
+                              showToast(userFix ? "You need to be near the path to trace it." : "Enable location to trace path.", 3000);
+                            }
+                            handleFeatureTrace();
+                          }
+                        : () => recordVisit(selectedTarget)}
                     >
                       <IonIcon icon={ribbonOutline} />
                     </ActionIconButton>
@@ -15786,12 +16144,11 @@ export default function Map() {
                   return (
                     <div
                       key={`sight-${i}`}
-                      className={`panel-list-item panel-detail-sight${open ? " panel-list-item-selected" : ""}${sightHidden ? " panel-list-item-hidden" : ""}`}
+                      className={`panel-list-item panel-detail-sight${open ? " panel-list-item-active" : ""}${sightHidden ? " panel-list-item-hidden" : ""}`}
                       // Indented under the path whose panel this is: a sight
                       // belongs to the path, and the step in says so.
                       style={{ paddingLeft: 28 }}
-                      onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoveredSight(sight); }}
-                      onPointerLeave={(e) => { if (e.pointerType === "mouse") setHoveredSight((cur) => (cur === sight ? null : cur)); }}
+                      {...hoverRevealProps(sight, () => { const p = sight.getLngLat(); return [[p.lng, p.lat]]; }, setHoveredSight)}
                       onPointerDown={noteRowPointer}
                       onClick={() => handleSightRowClick(sight)}
                       onContextMenu={(e) => e.preventDefault()}
@@ -15808,6 +16165,14 @@ export default function Map() {
                       </div>
                       {!!sight._hidden && !showActions && (
                         <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
+                      )}
+                      {touchUI && !showActions && (
+                        <ActionIconButton
+                          label="Show actions"
+                          onClick={(e) => { e.stopPropagation(); revealSightRow(sight); }}
+                        >
+                          <IonIcon icon={ellipsisVerticalOutline} />
+                        </ActionIconButton>
                       )}
                       {showActions && (
                         <div className="panel-name-actions">
@@ -15840,12 +16205,6 @@ export default function Map() {
                             onClick={(e) => { e.stopPropagation(); handleFeatureToggleVisibility({ ref: sight }); }}
                           >
                             <IonIcon icon={sight._hidden ? eyeOffOutline : eyeOutline} />
-                          </ActionIconButton>
-                          <ActionIconButton
-                            label="Open sight"
-                            onClick={(e) => { e.stopPropagation(); openSightRow(sight); }}
-                          >
-                            <IonIcon icon={arrowForwardOutline} />
                           </ActionIconButton>
                         </div>
                       )}
@@ -15909,7 +16268,7 @@ export default function Map() {
                   return (
                     <div
                       key={rec.id}
-                      className="panel-list-item panel-trace-record"
+                      className={`panel-list-item panel-trace-record${traceActionsOpenId === rec.id ? " panel-list-item-active" : ""}`}
                       // Indented under the tracing row that reveals it.
                       style={{ paddingLeft: 28 }}
                       onPointerDown={noteRowPointer}
@@ -16015,7 +16374,7 @@ export default function Map() {
       <div
         ref={mapContainerRef}
         {...bind}
-        className={`map-container${idMapStyle === "rontomap_streets_dark" ? " map-style-dark" : ""}${idMapStyle === "rontomap_satellite" ? " map-style-satellite" : ""}${isPathMode ? " path-editing" : ""}${featuresLocked ? " features-locked" : ""}${isEmbeddedRef.current ? " embedded" : ""}${selectedFeature ? " panel-open" : ""}${showMarkerLabels ? " show-marker-labels" : ""}`}
+        className={`map-container${idMapStyle === "rontomap_streets_dark" ? " map-style-dark" : ""}${idMapStyle === "rontomap_satellite" ? " map-style-satellite" : ""}${isPathMode ? " path-editing" : ""}${featuresLocked ? " features-locked" : ""}${isEmbeddedRef.current ? " embedded" : ""}${selectedFeature ? " panel-open" : ""}${showMarkerLabels ? " show-marker-labels" : ""}${isOfflineDownloadMode ? " offline-drawing" : ""}`}
       >
         <div className="bottom-safe-area" aria-hidden="true" />
       </div>

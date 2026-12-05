@@ -1064,6 +1064,76 @@ textarea.rename-modal-input {
   .filter-modal-button:hover {
     background: rgba(255, 111, 0, 0.1);
   }
+  .chooser-option:hover {
+    background: rgba(255, 111, 0, 0.1);
+  }
+}
+
+/* The chooser: the filter card holding one full-width choice per row, the
+   same look the IonAlert chooser had - centred orange text - but scrolling
+   between a fixed title and a fixed Close when the list is taller than the
+   screen. */
+.chooser-modal {
+  min-width: 240px;
+}
+
+.chooser-option {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin: 2px 0;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #ff6f00;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+}
+
+.chooser-option-destructive {
+  color: #d32f2f;
+}
+
+.filter-modal-dark .chooser-option-destructive {
+  color: #ff6b6b;
+}
+
+.chooser-buttons {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+.filter-modal-dark .chooser-buttons {
+  border-top-color: rgba(255, 255, 255, 0.14);
+}
+
+.chooser-cancel {
+  color: #8c8c8c;
+}
+
+@media (max-height: 700px) {
+  .filter-modal .chooser-option {
+    min-height: 34px;
+    padding: 6px 12px;
+  }
+}
+
+.keep-modal-message {
+  margin: 0 4px 8px;
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.keep-modal-danger {
+  color: #d32f2f;
+}
+
+.filter-modal-dark .keep-modal-danger {
+  color: #ff6b6b;
 }
 
 .rename-modal-dark .rename-modal-input:focus {
@@ -2812,6 +2882,12 @@ textarea.rename-modal-input {
 .offline-actions .save-btn.disabled {
   opacity: 0.5;
   cursor: pointer;
+}
+
+/* Drawing a region to download: markers and path vertices take no clicks or
+   right-clicks - only the rectangle's own handles answer the pointer. */
+.offline-drawing .mapboxgl-marker:not(.offline-rect-handle) {
+  pointer-events: none !important;
 }
 
 .offline-rect-handle {
