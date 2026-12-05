@@ -16182,7 +16182,6 @@ export default function Map() {
                     className="panel-list-item panel-detail-group"
                     onPointerDown={noteRowPointer}
                     onClick={() => setTracesOpen((open) => !open)}
-                    {...detailRowHover("traces")}
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
@@ -16193,8 +16192,9 @@ export default function Map() {
                       <span className="panel-list-name">Tracing data</span>
                       <span className="panel-list-info">{`${n} record${n === 1 ? "" : "s"}`}</span>
                     </div>
-                    {detailDots(tracesOpen || hoveredDetailRow === "traces", () => setTracesOpen(true))}
-                    {(tracesOpen || hoveredDetailRow === "traces") && (
+                    {/* Delete all shows only while the group is open: the
+                        records it would delete are then in view. */}
+                    {tracesOpen && (
                       <div className="panel-name-actions">
                         <ActionIconButton
                           label="Delete all tracing data"
@@ -16274,14 +16274,13 @@ export default function Map() {
                     className="panel-description"
                     onPointerDown={noteRowPointer}
                     onClick={() => setDescActionsOpen((open) => !open)}
-                    {...detailRowHover("desc")}
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <span className={`panel-description-text${desc ? "" : " empty"}`}>
                       {desc || "No description yet."}
                     </span>
-                    {detailDots(descActionsOpen || hoveredDetailRow === "desc", () => setDescActionsOpen(true))}
-                    {(descActionsOpen || hoveredDetailRow === "desc") && (
+                    {/* Revealed by clicking the description, not by hover. */}
+                    {descActionsOpen && (
                       <div className="panel-name-actions">
                         <ActionIconButton
                           label="Set description"
