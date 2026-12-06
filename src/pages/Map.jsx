@@ -12472,6 +12472,9 @@ export default function Map() {
     // listed, on the grounds that reaching it with records outstanding means
     // the trace ended without completing.
     traceSightRecordsRef.current = [];
+    // endNavigation leaves bearing tracking, whose own 1 s camera move puts
+    // back the pitch the map had before - so the reset below waits it out.
+    const wasTrackingBearing = !!locationControlRef.current?.isTrackingBearing?.();
     endNavigation();
     // Persist only now: the teardown has just put the path back to its
     // pre-trace self. Doing it before would save the trace's route styling
@@ -12484,8 +12487,19 @@ export default function Map() {
       revealTraceRecordRef.current = recId;
       setOpenFeaturesList(false);
       setSheetLevel(preferredSheetLevel.current);
+      // The camera is handled here, not by the details panel's own framing:
+      // first the map is laid flat again, then the walked path is framed.
+      skipNextDetailsZoomRef.current = true;
       setSelectedFeature({ type: "path", path });
     }
+    setTimeout(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      const frame = () => { if (path) zoomOutToFitCoords(featureMapCoords({ type: "path", path })); };
+      if (map.getPitch() === 0) { frame(); return; }
+      map.once("moveend", frame);
+      map.easeTo({ pitch: 0, duration: 500 });
+    }, wasTrackingBearing ? 1100 : 0);
     showToast("Tracing completed.", 3000);
   };
   // Reached from the geolocate handler, which is wired up once at map setup.
