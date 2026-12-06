@@ -1168,12 +1168,23 @@ textarea.rename-modal-input {
 }
 
 /* A tracing record's elevation profile. */
+/* A path's elevation, opened from its detail panel row. Dragging on the chart
+   moves the cursor, so it must not scroll the panel. */
+.panel-detail-elevation {
+  padding: 4px 12px 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .elevation-chart {
   display: block;
   width: 100%;
   height: auto;
   max-height: 200px;
   margin: 4px 0 8px;
+  touch-action: none;
+  cursor: ew-resize;
+  user-select: none;
 }
 
 .elevation-stats {
@@ -1195,8 +1206,19 @@ textarea.rename-modal-input {
   font-weight: 600;
 }
 
-.elevation-source {
-  text-align: center;
+/* The map's end of the chart cursor: a blue dot riding the path. Above the
+   path vertices (1-3), so it can be grabbed at the path's ends, and below the
+   location dot (5). */
+.elev-cursor-dot {
+  z-index: 4;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #0091ff;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 1px 4px rgba(0, 0, 0, 0.4);
+  cursor: grab;
+  touch-action: none;
 }
 
 .filter-modal-dark .keep-modal-danger {

@@ -1,14 +1,19 @@
-// Elevation for a traced path.
+// Elevation for a path.
 //
 // The terrain model is the steady source: Mapbox Terrain-DEM tiles, fetched and
 // decoded here directly, so the map itself is never switched to 3D terrain.
-// GPS altitude is the fallback for when those tiles cannot be had (offline):
-// collected during the trace, smoothed, and only good enough for rough totals.
+// Without the tiles (offline) a path simply has no elevation yet; it is
+// computed once they can be had.
 
 import mapboxgl from "mapbox-gl";
 
 const DEM_ZOOM = 14;
 const tileCache = new Map(); // "x/y" -> Promise<{ size, data }>
+const DEM_URLS = [
+  (x, y) => `https://api.mapbox.com/v4/mapbox.mapbox-terrain-dem-v1/${DEM_ZOOM}/${x}/${y}.pngraw`,
+  (x, y) => `https://api.mapbox.com/raster/v1/mapbox.mapbox-terrain-dem-v1/${DEM_ZOOM}/${x}/${y}.webp`,
+];
+let demUrlIndex = 0;
 
 const tileXY = (lng, lat, z) => {
   const n = 2 ** z;
@@ -37,14 +42,20 @@ const decodePng = async (blob) => {
 const loadTile = (x, y) => {
   const key = `${x}/${y}`;
   if (!tileCache.has(key)) {
-    // The same endpoint and (lossless) format the map's own terrain uses, so
-    // it is allowed wherever the map's tiles are.
-    const url = `https://api.mapbox.com/raster/v1/mapbox.mapbox-terrain-dem-v1/${DEM_ZOOM}/${x}/${y}.webp?access_token=${mapboxgl.accessToken}`;
-    const p = fetch(url)
-      .then((r) => {
+    // Two endpoints serve the same tiles in the same height encoding, and the
+    // token has been refused by each of them at different times (401), so
+    // each is tried in turn, the one that last worked first.
+    const tryUrl = (i) => {
+      const tpl = DEM_URLS[(demUrlIndex + i) % DEM_URLS.length];
+      const url = `${tpl(x, y)}?access_token=${mapboxgl.accessToken}`;
+      return fetch(url).then((r) => {
         if (!r.ok) throw new Error(`DEM tile ${key}: ${r.status}`);
+        demUrlIndex = (demUrlIndex + i) % DEM_URLS.length;
         return r.blob();
-      })
+      });
+    };
+    const p = tryUrl(0)
+      .catch(() => tryUrl(1))
       .then(decodePng);
     // A failed tile is not remembered: the next trace may well be online.
     p.catch(() => tileCache.delete(key));
@@ -105,18 +116,6 @@ export const terrainProfile = async (line, stepM = 20) => {
   return pts.map((p, i) => [p.d, hs[i]]);
 };
 
-// [[distance, elevation], ...] from GPS samples { d, h, acc } taken during the
-// trace: imprecise ones dropped, then a running median over five.
-export const gpsProfile = (samples, maxAccM = 15) => {
-  const good = (samples || [])
-    .filter((s) => Number.isFinite(s.h) && Number.isFinite(s.d) && !(Number.isFinite(s.acc) && s.acc > maxAccM))
-    .sort((a, b) => a.d - b.d);
-  return good.map((s, i) => {
-    const win = good.slice(Math.max(0, i - 2), i + 3).map((w) => w.h).sort((a, b) => a - b);
-    return [s.d, win[Math.floor(win.length / 2)]];
-  });
-};
-
 // Total ascent and descent, counted with hysteresis: a climb or a drop only
 // counts once it exceeds thresholdM, so noise below that adds nothing.
 export const summarize = (profile, thresholdM = 3) => {
@@ -145,22 +144,21 @@ export const downsample = (profile, maxPoints = 200) => {
   return out;
 };
 
-// The record's elevation: terrain first, GPS when terrain is unavailable,
-// null when neither gives anything.
-export const computeTraceElevation = async (line, gpsSamples) => {
-  let source = null;
-  let profile = null;
+// A path's elevation from the terrain model: { source, ascent, descent, min,
+// max, profile }, rounded to whole metres, or null when the tiles cannot be
+// had (offline) or the line is too short.
+export const computeLineElevation = async (line) => {
+  if (!line || line.length < 2) return null;
+  let profile;
   try {
     profile = await terrainProfile(line);
-    source = "terrain";
   } catch {
-    profile = gpsProfile(gpsSamples);
-    source = profile.length >= 2 ? "gps" : null;
+    return null;
   }
-  if (!source || !profile || profile.length < 2) return null;
-  const sum = summarize(profile, source === "terrain" ? 3 : 5);
+  if (!profile || profile.length < 2) return null;
+  const sum = summarize(profile, 3);
   return {
-    source,
+    source: "terrain",
     ascent: Math.round(sum.ascent),
     descent: Math.round(sum.descent),
     min: Math.round(sum.min),
@@ -168,3 +166,42 @@ export const computeTraceElevation = async (line, gpsSamples) => {
     profile: downsample(profile).map(([d, h]) => [Math.round(d), Math.round(h)]),
   };
 };
+
+// Identifies the geometry an elevation was computed for: when the path is
+// edited the key changes and the elevation is computed again.
+export const elevationKey = (line) => {
+  if (!line || line.length < 2) return null;
+  let len = 0;
+  for (let i = 0; i < line.length - 1; i++) len += metres(line[i], line[i + 1]);
+  const f = (p) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`;
+  return `${line.length}|${Math.round(len)}|${f(line[0])}|${f(line[line.length - 1])}`;
+};
+
+// Cumulative distance at each point of the line, in the same metres the
+// profile is sampled in, so a distance on the chart and a place on the map
+// agree.
+export const cumulativeDistances = (line) => {
+  const out = [0];
+  for (let i = 0; i < line.length - 1; i++) out.push(out[i] + metres(line[i], line[i + 1]));
+  return out;
+};
+
+// The [lng, lat] point d metres along the line (clamped to its ends).
+export const pointAtDistance = (line, cum, d) => {
+  if (!line || line.length === 0) return null;
+  if (d <= 0) return line[0];
+  for (let i = 1; i < line.length; i++) {
+    if (d <= cum[i]) {
+      const seg = cum[i] - cum[i - 1];
+      const t = seg > 0 ? (d - cum[i - 1]) / seg : 0;
+      const a = line[i - 1];
+      const b = line[i];
+      return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+    }
+  }
+  return line[line.length - 1];
+};
+
+// Distance along the line of a point on segment idx at fraction t.
+export const distanceAtSegment = (line, cum, idx, t) =>
+  cum[idx] + t * (cum[Math.min(idx + 1, cum.length - 1)] - cum[idx]);

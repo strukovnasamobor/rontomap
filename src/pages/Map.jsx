@@ -58,7 +58,13 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useDoubleTap } from "use-double-tap";
 import { useSwipeable } from "react-swipeable";
 import mapboxgl from "mapbox-gl";
-import { computeTraceElevation } from "../services/elevation";
+import {
+  computeLineElevation,
+  elevationKey,
+  cumulativeDistances,
+  pointAtDistance,
+  distanceAtSegment,
+} from "../services/elevation";
 import "mapbox-gl/dist/mapbox-gl.css";
 import MapboxGeocoder from "@mapbox/mapbox-gl-geocoder";
 import "@mapbox/mapbox-gl-geocoder/dist/mapbox-gl-geocoder.css";
@@ -865,26 +871,18 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
   );
 }
 
-// A tracing record's elevation: the profile along the walked distance and its
-// totals. Same card as FilterModal. record: { name, elevation } or null, where
+// A path's elevation: the profile along its length, its totals, and a cursor.
 // elevation is { source, ascent, descent, min, max, profile: [[d, h], ...] }.
-function ElevationModal({ record, isDark, onClose, formatDistance, formatElevation }) {
-  const isOpen = !!record;
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-  const el = record.elevation;
+// cursorD is the distance along the path the blue line marks (null: none);
+// pressing or dragging on the chart reports a new one through onCursor - the
+// map's blue dot follows it, and dragging that dot feeds cursorD back here.
+function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor }) {
   const prof = el.profile || [];
   const W = 320;
   const H = 160;
   const padL = 40;
   const padR = 8;
-  const padT = 10;
+  const padT = 18;
   const padB = 22;
   const dMax = Math.max(1, prof[prof.length - 1]?.[0] ?? 1);
   // A little room above and below, and never a flat-line scale on flat ground.
@@ -897,44 +895,98 @@ function ElevationModal({ record, isDark, onClose, formatDistance, formatElevati
   const areaPts = `${x(0).toFixed(1)},${(H - padB).toFixed(1)} ${linePts} ${x(dMax).toFixed(1)},${(H - padB).toFixed(1)}`;
   const grid = isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.12)";
   const text = isDark ? "#bbb" : "#666";
+  // Elevation at a distance, interpolated between profile points.
+  const hAt = (d) => {
+    if (prof.length === 0) return 0;
+    if (d <= prof[0][0]) return prof[0][1];
+    for (let i = 1; i < prof.length; i++) {
+      if (d <= prof[i][0]) {
+        const [d0, h0] = prof[i - 1];
+        const [d1, h1] = prof[i];
+        return d1 === d0 ? h1 : h0 + ((d - d0) / (d1 - d0)) * (h1 - h0);
+      }
+    }
+    return prof[prof.length - 1][1];
+  };
+  const toD = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * W;
+    return Math.max(0, Math.min(dMax, ((sx - padL) / (W - padL - padR)) * dMax));
+  };
+  const onDown = (e) => {
+    e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    onCursor?.(toD(e));
+  };
+  const onMove = (e) => {
+    if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    onCursor?.(toD(e));
+  };
+  // The detail panel closes on a swipe (left in landscape), and react-swipeable
+  // listens natively on the panel, so a drag along the chart would carry the
+  // panel with it. Stopped here, natively, before it gets there; the pointer
+  // events the cursor runs on are separate and unaffected.
+  const svgRef = useRef(null);
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const stop = (e) => e.stopPropagation();
+    el.addEventListener("touchstart", stop, { passive: true });
+    el.addEventListener("touchmove", stop, { passive: true });
+    el.addEventListener("mousedown", stop);
+    return () => {
+      el.removeEventListener("touchstart", stop);
+      el.removeEventListener("touchmove", stop);
+      el.removeEventListener("mousedown", stop);
+    };
+  }, []);
+  const cd = cursorD == null ? null : Math.max(0, Math.min(dMax, cursorD));
+  const ch = cd == null ? null : hAt(cd);
+  const cx = cd == null ? 0 : x(cd);
   return (
     <>
-      <div
-        className="filter-modal-backdrop"
-        onClick={onClose}
-        onContextMenu={(e) => { e.preventDefault(); onClose(); }}
-      />
-      <div className={`filter-modal elevation-modal${isDark ? " filter-modal-dark" : ""}`} role="dialog" aria-modal="true">
-        <h2 className="filter-modal-header">{record.name}</h2>
-        <div className="filter-modal-rows">
-          <svg className="elevation-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Elevation profile">
-            {[el.max, el.min].map((h) => (
-              <g key={h}>
-                <line x1={padL} x2={W - padR} y1={y(h)} y2={y(h)} stroke={grid} strokeWidth="1" />
-                <text x={padL - 4} y={y(h) + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(h)}</text>
-              </g>
-            ))}
-            <line x1={padL} x2={W - padR} y1={H - padB} y2={H - padB} stroke={grid} strokeWidth="1" />
-            <polygon points={areaPts} fill="rgba(255, 136, 0, 0.15)" />
-            <polyline points={linePts} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
-            <text x={padL} y={H - 6} fontSize="10" fill={text}>0</text>
-            <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(dMax)}</text>
-          </svg>
-          <div className="elevation-stats">
-            <div><span>Ascent</span><strong>{`↑ ${formatElevation(el.ascent)}`}</strong></div>
-            <div><span>Descent</span><strong>{`↓ ${formatElevation(el.descent)}`}</strong></div>
-            <div><span>Lowest</span><strong>{formatElevation(el.min)}</strong></div>
-            <div><span>Highest</span><strong>{formatElevation(el.max)}</strong></div>
-          </div>
-          <p className="keep-modal-message elevation-source">
-            {el.source === "terrain" ? "From terrain data." : "From GPS (approximate)."}
-          </p>
-        </div>
-        <div className="filter-modal-buttons chooser-buttons">
-          <button type="button" className="filter-modal-button chooser-cancel" onClick={onClose}>
-            Close
-          </button>
-        </div>
+      <svg
+        ref={svgRef}
+        className="elevation-chart"
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label="Elevation profile"
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {[el.max, el.min].map((h) => (
+          <g key={h}>
+            <line x1={padL} x2={W - padR} y1={y(h)} y2={y(h)} stroke={grid} strokeWidth="1" />
+            <text x={padL - 4} y={y(h) + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(h)}</text>
+          </g>
+        ))}
+        <line x1={padL} x2={W - padR} y1={H - padB} y2={H - padB} stroke={grid} strokeWidth="1" />
+        <polygon points={areaPts} fill="rgba(255, 136, 0, 0.15)" />
+        <polyline points={linePts} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
+        <text x={padL} y={H - 6} fontSize="10" fill={text}>0</text>
+        <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(dMax)}</text>
+        {cd != null && (
+          <g className="elevation-cursor">
+            <line x1={cx} x2={cx} y1={padT - 4} y2={H - padB} stroke="#0091ff" strokeWidth="1.5" />
+            <circle cx={cx} cy={y(ch)} r="4.5" fill="#0091ff" stroke="#fff" strokeWidth="1.5" />
+            <text
+              x={Math.max(padL, Math.min(W - padR, cx))}
+              y={padT - 7}
+              fontSize="10"
+              fill="#0091ff"
+              textAnchor={cx < padL + 40 ? "start" : cx > W - padR - 40 ? "end" : "middle"}
+            >
+              {`${formatElevation(ch)} · ${formatDistance(cd)}`}
+            </text>
+          </g>
+        )}
+      </svg>
+      <div className="elevation-stats">
+        <div><span>Ascent</span><strong>{`↑ ${formatElevation(el.ascent)}`}</strong></div>
+        <div><span>Descent</span><strong>{`↓ ${formatElevation(el.descent)}`}</strong></div>
+        <div><span>Lowest</span><strong>{formatElevation(el.min)}</strong></div>
+        <div><span>Highest</span><strong>{formatElevation(el.max)}</strong></div>
       </div>
     </>
   );
@@ -1319,6 +1371,11 @@ export default function Map() {
   // again is the only way to put either away, which is what keeps a group open
   // while the user works down it.
   const [sightsOpen, setSightsOpen] = useState(false);
+  // The detail panel's Elevation row, folded open to the profile, and the
+  // distance along the path that the chart's blue line and the map's blue dot
+  // mark (null until the row opens).
+  const [elevationOpen, setElevationOpen] = useState(false);
+  const [elevCursorD, setElevCursorD] = useState(null);
   // What the detail panel was showing before this, so coming BACK to a path
   // from one of its sights can be told from arriving at it.
   const prevSelectedFeatureRef = useRef(null);
@@ -1536,13 +1593,8 @@ export default function Map() {
   // came, and when the current outage was noticed (null while the signal is
   // fine). gpsLost drives the route pill.
   const lastGoodFixAtRef = useRef(0);
-  // GPS altitude along the trace in progress, { d, h, acc } by distance walked:
-  // the elevation fallback for when terrain data cannot be fetched.
-  const traceAltSamplesRef = useRef([]);
   const gapStartedAtRef = useRef(null);
   const [gpsLost, setGpsLost] = useState(false);
-  // The tracing record whose elevation profile is open: { name, elevation }.
-  const [elevationRecord, setElevationRecord] = useState(null);
   // While a route or trace is being followed, notice when usable fixes stop
   // coming. Nothing is paused - the user is still moving, and the trace's
   // clock keeps running - they are only told why the progress stands still.
@@ -4562,9 +4614,6 @@ export default function Map() {
             passedPathCoordsRef.current = passedCoords;
             h.updatePassedPathLine(passedCoords, path.roadSnap);
             const passedDist = haversineDistance(passedCoords);
-            if (isTracingPathRef.current && Number.isFinite(e.coords.altitude)) {
-              traceAltSamplesRef.current.push({ d: passedDist, h: e.coords.altitude, acc: e.coords.altitudeAccuracy });
-            }
             // Feed the live distance to the route notification (it ticks the
             // time itself).
             RecordingNotification.setStats({ slot: "route", distanceText: formatDistance(passedDist) }).catch(() => {});
@@ -6490,6 +6539,7 @@ export default function Map() {
     setDescActionsOpen(false);
     setSightActionsOpen(null);
     setHoveredSight(null);
+    setElevationOpen(false);
     // Every path is arrived at collapsed, so the panel opens showing what the
     // path is rather than everything it holds - EXCEPT on the way back from
     // one of its own sights, which is not arriving at the path but returning
@@ -9190,6 +9240,7 @@ export default function Map() {
         if (p._hidden) pathData.hidden = true;
         if (p._description) pathData.description = p._description;
         if (p._traces?.length) pathData.traces = p._traces;
+        if (p._elevation && p._elevationKey) pathData.elevation = { ...p._elevation, key: p._elevationKey };
         if (p._pathRecordingMode) pathData.pathRecordingMode = p._pathRecordingMode;
         if (p.sights && p.sights.length > 0) {
           pathData.sights = p.sights.map((s) => {
@@ -9361,8 +9412,16 @@ export default function Map() {
         if (entry?.id) p._id = entry.id;
         if (entry?.hidden) p._hidden = true;
         if (entry?.description) p._description = entry.description;
-        if (entry?.traces?.length) p._traces = entry.traces;
+        // Records once carried an elevation of their own; it now belongs to
+        // the path, so a stored one is dropped and the next save cleans it.
+        // eslint-disable-next-line no-unused-vars
+        if (entry?.traces?.length) p._traces = entry.traces.map(({ elevation, ...r }) => r);
         if (entry?.pathRecordingMode) p._pathRecordingMode = entry.pathRecordingMode;
+        if (entry?.elevation?.key && Array.isArray(entry.elevation.profile)) {
+          const { key, ...elevation } = entry.elevation;
+          p._elevation = elevation;
+          p._elevationKey = key;
+        }
         restoreCollection(p, entry);
         if (entry?.sights && p.sights) {
           for (let j = 0; j < Math.min(entry.sights.length, p.sights.length); j++) {
@@ -9382,6 +9441,145 @@ export default function Map() {
 
   persistSavedFeaturesRef.current = persistSavedFeatures;
   hydrateSavedFeaturesRef.current = hydrateSavedFeatures;
+
+  // Every finished path carries its elevation, computed from the terrain model
+  // and kept with the geometry it was computed for (_elevationKey). Lazy rather
+  // than at each place a path gets finished - drawing, routing, recording,
+  // editing, undo, duplicating: whenever the features change, any finished
+  // path whose line no longer matches its key is queued, one at a time. A
+  // failed key (offline) is not retried until the browser is back online.
+  const elevQueueRef = useRef({ running: false, failed: new Set() });
+  const [elevPending, setElevPending] = useState(() => new Set());
+  const [elevOnlineTick, setElevOnlineTick] = useState(0);
+  useEffect(() => {
+    const onOnline = () => {
+      elevQueueRef.current.failed.clear();
+      setElevOnlineTick((t) => t + 1);
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
+  useEffect(() => {
+    const q = elevQueueRef.current;
+    if (q.running) return;
+    const lineOf = (p) => {
+      try { return pathHelpersRef.current?.getRenderedLine?.(p) || null; } catch { return null; }
+    };
+    const next = () => {
+      for (const p of pathsRef.current) {
+        if (!p.isFinished) continue;
+        // The path being followed shows the trace's line while it runs.
+        if (p === activePathRef.current && isNavigationModeRef.current) continue;
+        const line = lineOf(p);
+        const key = elevationKey(line);
+        if (!key || key === p._elevationKey || q.failed.has(key)) continue;
+        return { p, line, key };
+      }
+      return null;
+    };
+    const job = next();
+    if (!job) return;
+    q.running = true;
+    setElevPending((prev) => new Set(prev).add(job.p));
+    computeLineElevation(job.line)
+      .then((elevation) => {
+        // Edited or deleted meanwhile: the next pass takes it from the top.
+        const stillThere = pathsRef.current.includes(job.p) && elevationKey(lineOf(job.p)) === job.key;
+        if (!elevation) { q.failed.add(job.key); return; }
+        if (!stillThere) return;
+        job.p._elevation = elevation;
+        job.p._elevationKey = job.key;
+        persistSavedFeaturesRef.current?.();
+      })
+      .catch(() => q.failed.add(job.key))
+      .finally(() => {
+        q.running = false;
+        setElevPending((prev) => { const n = new Set(prev); n.delete(job.p); return n; });
+        bumpFeaturesVersion();
+      });
+  }, [featuresVersion, elevOnlineTick, bumpFeaturesVersion]);
+
+  // The blue dot on the map that stands for the chart's blue line. It lives
+  // while the Elevation row is open, starts at the path's start, and is held
+  // to the same line the profile was sampled from: dragged, it snaps to the
+  // path and reports its distance along it; the chart moving the cursor moves
+  // it there.
+  const elevDotRef = useRef(null); // { marker, line, cum }
+  const elevDotPath = elevationOpen && selectedFeature?.type === "path" && selectedFeature.path._elevation
+    ? selectedFeature.path
+    : null;
+  useEffect(() => {
+    const map = mapRef.current;
+    const h = pathHelpersRef.current;
+    if (!elevDotPath || !map || !h) {
+      setElevCursorD(null);
+      return;
+    }
+    let line = null;
+    try { line = h.getRenderedLine(elevDotPath); } catch { line = null; }
+    if (!line || line.length < 2) {
+      setElevCursorD(null);
+      return;
+    }
+    const cum = cumulativeDistances(line);
+    const el = document.createElement("div");
+    el.className = "elev-cursor-dot";
+    const marker = new mapboxgl.Marker({ element: el, draggable: true })
+      .setLngLat(line[0])
+      .addTo(map);
+    marker.on("drag", () => {
+      const ll = marker.getLngLat();
+      const hit = h.closestPointOnLineWithIndex(line, [ll.lng, ll.lat]);
+      marker.setLngLat(hit.point);
+      // Under the finger, so in view: the effect below must not zoom for it.
+      if (elevDotRef.current) elevDotRef.current.fromMap = true;
+      setElevCursorD(distanceAtSegment(line, cum, hit.segmentIndex, hit.t));
+    });
+    elevDotRef.current = { marker, line, cum };
+    setElevCursorD(0);
+    return () => {
+      marker.remove();
+      elevDotRef.current = null;
+    };
+  }, [elevDotPath]);
+  useEffect(() => {
+    const dot = elevDotRef.current;
+    if (!dot || elevCursorD == null) return;
+    const p = pointAtDistance(dot.line, dot.cum, elevCursorD);
+    if (!p) return;
+    dot.marker.setLngLat(p);
+    if (dot.fromMap) {
+      dot.fromMap = false;
+      return;
+    }
+    // Scrubbing the chart can carry the dot off the map or behind the panel:
+    // zoom out until it is back in the part of the map the panel leaves
+    // uncovered. A move made while a zoom is still running is checked once
+    // that zoom ends, against wherever the dot is by then. Not when the panel
+    // leaves next to nothing uncovered - no zoom could show the dot there, and
+    // the fit would only zoom far out.
+    const map = mapRef.current;
+    if (!map) return;
+    const fit = () => {
+      const cur = elevDotRef.current;
+      if (!cur) return;
+      const pp = getPanelPadding();
+      const { clientWidth: vw, clientHeight: vh } = map.getContainer();
+      if (vw - (pp.left || 0) - (pp.right || 0) < 120 || vh - (pp.top || 0) - (pp.bottom || 0) < 120) return;
+      const ll = cur.marker.getLngLat();
+      zoomOutToFitCoords([[ll.lng, ll.lat]]);
+    };
+    if (!map.isEasing()) {
+      fit();
+    } else if (!dot.fitPending) {
+      dot.fitPending = true;
+      map.once("moveend", () => {
+        dot.fitPending = false;
+        fit();
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [elevCursorD]);
 
   // While a link or file is open, it stands in for the root: the list and the
   // map never step out of it until it is imported. Every way of going "up" or
@@ -11894,6 +12092,12 @@ export default function Map() {
         persistSavedFeatures();
         bumpFeaturesVersion();
         showToast("Path is changed.", 3000);
+        // The edit took the details away; the changed path gets them back.
+        // The camera stays on what the user just edited.
+        if (!selectedFeatureRef.current) setSheetLevel(preferredSheetLevel.current);
+        setOpenFeaturesList(false);
+        skipNextDetailsZoomRef.current = true;
+        setSelectedFeature({ type: "path", path });
       } else {
         if (!path._id) path._id = generateFeatureId();
         persistSavedFeatures();
@@ -12402,7 +12606,6 @@ export default function Map() {
     // the start. Resuming folds the paused span into the accumulator instead.
     if (isTracingPathRef.current) {
       if (!resume || traceStartTimeRef.current == null) {
-        traceAltSamplesRef.current = [];
         traceStartTimeRef.current = Date.now();
         tracePauseAccumulatedRef.current = 0;
         tracePauseStartRef.current = null;
@@ -12776,13 +12979,6 @@ export default function Map() {
     // listed, on the grounds that reaching it with records outstanding means
     // the trace ended without completing.
     traceSightRecordsRef.current = [];
-    // The walked line and the GPS altitudes, for the record's elevation -
-    // taken before the teardown resets the path.
-    let walkedLine = null;
-    try { walkedLine = path ? pathHelpersRef.current.getRenderedLine(path) : null; } catch { walkedLine = null; }
-    if (!walkedLine || walkedLine.length < 2) walkedLine = path ? path.vertices.map((v) => v.lngLat) : null;
-    const altSamples = traceAltSamplesRef.current;
-    traceAltSamplesRef.current = [];
     // endNavigation leaves bearing tracking, whose own 1 s camera move puts
     // back the pitch the map had before - so the reset below waits it out.
     const wasTrackingBearing = !!locationControlRef.current?.isTrackingBearing?.();
@@ -12812,19 +13008,6 @@ export default function Map() {
       map.easeTo({ pitch: 0, duration: 500 });
     }, wasTrackingBearing ? 1100 : 0);
     showToast("Tracing completed.", 3000);
-    // Elevation arrives a moment later: terrain tiles are fetched, or the GPS
-    // altitudes stand in. The record is complete without it either way.
-    const rec = recId ? path._traces.find((r) => r.id === recId) : null;
-    if (rec && walkedLine && walkedLine.length >= 2) {
-      computeTraceElevation(walkedLine, altSamples)
-        .then((elevation) => {
-          if (!elevation || !path._traces?.includes(rec)) return;
-          rec.elevation = elevation;
-          persistSavedFeatures();
-          bumpFeaturesVersion();
-        })
-        .catch(() => {});
-    }
   };
   // Reached from the geolocate handler, which is wired up once at map setup.
   completeTracingRef.current = completeTracing;
@@ -14661,13 +14844,6 @@ export default function Map() {
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
       />
-      <ElevationModal
-        record={elevationRecord}
-        isDark={idMapStyle === "rontomap_streets_dark"}
-        onClose={() => setElevationRecord(null)}
-        formatDistance={formatDistance}
-        formatElevation={formatElevation}
-      />
       <ChooserModal
         chooser={chooser}
         isDark={idMapStyle === "rontomap_streets_dark"}
@@ -15304,6 +15480,7 @@ export default function Map() {
                                 row.snap === "foot" ? "Foot" : row.snap === "bike" ? "Bike" : row.snap === "car" ? "Car" : "Free",
                                 row.length > 0 ? formatDistance(row.length) : null,
                                 row.duration != null ? formatDuration(row.duration) : null,
+                                row.ref?._elevation ? `↑ ${formatElevation(row.ref._elevation.ascent)}` : null,
                               ].filter(Boolean).join(" \u00b7 ")
                             : `${row.lngLat.lat.toFixed(6)}, ${row.lngLat.lng.toFixed(6)}`}
                         </span>
@@ -16300,6 +16477,7 @@ export default function Map() {
                   snapLabel,
                   dist > 0 ? formatDistance(dist) : null,
                   p.routeDuration != null ? formatDuration(p.routeDuration) : null,
+                  p._elevation ? `↑ ${formatElevation(p._elevation.ascent)}` : null,
                 ].filter(Boolean).join(" \u00b7 ");
               } else {
                 const ll = selectedFeature.marker.getLngLat();
@@ -16377,6 +16555,48 @@ export default function Map() {
               );
             })()}
             <div className="panel-details">
+              {/* The path's elevation, folded like the sights: the gain is in
+                  the header already, the profile a click away. While it is
+                  open, a blue dot on the map and a blue line on the chart mark
+                  the same place, and dragging either moves the other. */}
+              {selectedFeature.type === "path" && (selectedFeature.path._elevation || elevPending.has(selectedFeature.path)) && (() => {
+                const el = selectedFeature.path._elevation;
+                return (
+                  <>
+                    <div
+                      className="panel-list-item panel-detail-group"
+                      onPointerDown={noteRowPointer}
+                      onClick={() => { if (el) setElevationOpen((open) => !open); }}
+                      onContextMenu={(e) => e.preventDefault()}
+                    >
+                      <IonIcon
+                        icon={elevationOpen && el ? chevronUpOutline : chevronDownOutline}
+                        className="panel-list-icon"
+                      />
+                      <div className="panel-list-text">
+                        <span className="panel-list-name">Elevation</span>
+                        <span className="panel-list-info">
+                          {el
+                            ? `↑ ${formatElevation(el.ascent)} · ↓ ${formatElevation(el.descent)} · ${formatElevation(el.min)} – ${formatElevation(el.max)}`
+                            : "Calculating…"}
+                        </span>
+                      </div>
+                    </div>
+                    {elevationOpen && el && (
+                      <div className="panel-detail-elevation" style={{ paddingLeft: 28 }}>
+                        <ElevationProfile
+                          elevation={el}
+                          isDark={idMapStyle === "rontomap_streets_dark"}
+                          formatDistance={formatDistance}
+                          formatElevation={formatElevation}
+                          cursorD={elevCursorD}
+                          onCursor={setElevCursorD}
+                        />
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {/* A path's sights and its tracing records each fold behind one row:
                   the panel opens showing what the path is, with its contents a
                   click away. The tracing group sits above the description. */}
@@ -16554,7 +16774,6 @@ export default function Map() {
                       ? `${formatClock(rec.startedAt)} \u2013 ${formatClock(rec.finishedAt)}`
                       : formatClock(rec.startedAt),
                     isSpan && rec.durationMs != null ? formatDuration(rec.durationMs / 1000) : null,
-                    rec.elevation ? `\u2191 ${formatElevation(rec.elevation.ascent)} \u00b7 \u2193 ${formatElevation(rec.elevation.descent)}` : null,
                   ].filter(Boolean).join(" \u00b7 ");
                   return (
                     <div
@@ -16574,14 +16793,6 @@ export default function Map() {
                       </div>
                       {(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
                         <div className="panel-name-actions">
-                          {rec.elevation?.profile?.length >= 2 && (
-                            <ActionIconButton
-                              label="Elevation profile"
-                              onClick={(e) => { e.stopPropagation(); setElevationRecord({ name, elevation: rec.elevation }); }}
-                            >
-                              <IonIcon icon={analyticsOutline} />
-                            </ActionIconButton>
-                          )}
                           <ActionIconButton
                             label="Set name to tracing record"
                             onClick={(e) => {

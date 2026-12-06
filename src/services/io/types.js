@@ -46,6 +46,9 @@
  *   Persistence only; never emitted by collectFeatures
  * @property {string} [collectionId] - the folder this path is filed in, as a minted
  *   id from the same payload's collections. Absent means the payload's top level.
+ * @property {RontoElevation & {key: string}} [elevation] - computed from the path's
+ *   line; key names that geometry, so an edit recomputes it. Persistence only;
+ *   never emitted by collectFeatures
  */
 
 /**
@@ -58,16 +61,15 @@
  * @property {number} startedAt - epoch ms
  * @property {number} finishedAt - epoch ms
  * @property {number} durationMs
- * @property {RontoTraceElevation} [elevation] - added shortly after completion; absent when
- *   neither terrain data nor GPS altitude was available
  */
 
 /**
- * Elevation along a completed trace (see services/elevation.js). Metres, rounded.
+ * Elevation along a path (see services/elevation.js), from the terrain model.
+ * Metres, rounded.
  *
- * @typedef {Object} RontoTraceElevation
- * @property {"terrain"|"gps"} source - Mapbox terrain model, or the phone's GPS altitude as fallback
- * @property {number} ascent - total climb, counted with hysteresis (3 m terrain, 5 m GPS)
+ * @typedef {Object} RontoElevation
+ * @property {"terrain"} source
+ * @property {number} ascent - total climb, counted with 3 m hysteresis
  * @property {number} descent
  * @property {number} min
  * @property {number} max
