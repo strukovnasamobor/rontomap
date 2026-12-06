@@ -440,6 +440,14 @@ ion-page:has(#map-ioncontent) {
   background: rgba(255, 255, 255, 0.9);
   color: #1a1a1a;
 }
+/* The About button and the scale ruler are darkened with invert(1), which
+   inverts their tooltips too. Pre-inverted, so they come out like the rest:
+   invert(1) of rgba(0,0,0,0.9) / #e5e5e5 is rgba(255,255,255,0.9) / #1a1a1a. */
+.map-style-dark .mapboxgl-ctrl-attrib-button .map-ctrl-tooltip,
+.map-style-dark .mapboxgl-ctrl-scale .map-ctrl-tooltip {
+  background: rgba(0, 0, 0, 0.9);
+  color: #e5e5e5;
+}
 /* Hide geocoder tooltip when expanded */
 .mapboxgl-ctrl-geocoder:not(.mapboxgl-ctrl-geocoder--collapsed) .map-ctrl-tooltip {
   display: none;
@@ -946,6 +954,33 @@ textarea.rename-modal-input {
   }
 }
 
+/* About scrolls the same way. ion-alert's styles are scoped, not shadow, so
+   these reach its message box. */
+.alert-about .alert-message::-webkit-scrollbar {
+  width: 4px;
+}
+.alert-about .alert-message::-webkit-scrollbar-track {
+  background: transparent;
+}
+.alert-about .alert-message::-webkit-scrollbar-thumb {
+  background: #ff6f00;
+  border-radius: 2px;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .alert-about .alert-message {
+    scrollbar-width: thin;
+    scrollbar-color: #ff6f00 transparent;
+  }
+}
+
+/* The scale ruler switches between metric and imperial. */
+.mapboxgl-ctrl-scale.scale-units-toggle {
+  position: relative;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+}
+
 .filter-modal-buttons {
   flex: none;
 }
@@ -1130,6 +1165,38 @@ textarea.rename-modal-input {
 
 .keep-modal-danger {
   color: #d32f2f;
+}
+
+/* A tracing record's elevation profile. */
+.elevation-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 200px;
+  margin: 4px 0 8px;
+}
+
+.elevation-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin: 0 4px 8px;
+  text-align: center;
+}
+
+.elevation-stats span {
+  display: block;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.elevation-stats strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.elevation-source {
+  text-align: center;
 }
 
 .filter-modal-dark .keep-modal-danger {

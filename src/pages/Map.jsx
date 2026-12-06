@@ -58,6 +58,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useDoubleTap } from "use-double-tap";
 import { useSwipeable } from "react-swipeable";
 import mapboxgl from "mapbox-gl";
+import { computeTraceElevation } from "../services/elevation";
 import "mapbox-gl/dist/mapbox-gl.css";
 import MapboxGeocoder from "@mapbox/mapbox-gl-geocoder";
 import "@mapbox/mapbox-gl-geocoder/dist/mapbox-gl-geocoder.css";
@@ -331,6 +332,98 @@ const formatBytes = (bytes) => {
 const UNDO_MS = 5000;
 // The collection the features list was last standing in, restored on reload.
 const OPEN_COLLECTION_KEY = "rontomap_open_collection";
+
+// About's keyboard line: Mapbox's own arrow/+/- handler plus the WASD mirror.
+const KEYBOARD_HELP =
+  "Keyboard: Arrow keys or W A S D move the map, Shift + arrows or W A S D rotate and tilt, + / − zoom.";
+
+// Metric or imperial. A choice made on the scale ruler is stored and wins;
+// otherwise the device region decides - the US, the UK, Liberia and Myanmar
+// measure road distance in miles (the UK gets feet for short distances and
+// elevation too, the same as the US).
+const UNITS_KEY = "rontomap_units";
+const detectUnits = () => {
+  try {
+    const stored = localStorage.getItem(UNITS_KEY);
+    if (stored === "metric" || stored === "imperial") return stored;
+  } catch { /* storage blocked */ }
+  const tags = [...(navigator.languages || []), navigator.language];
+  try { tags.push(Intl.DateTimeFormat().resolvedOptions().locale); } catch { /* old engine */ }
+  const tag = tags.find((t) => t && /[-_][A-Za-z]{2}\b/.test(t));
+  const region = tag ? (tag.match(/[-_]([A-Za-z]{2})\b/)?.[1] || "").toUpperCase() : "";
+  return ["US", "GB", "LR", "MM"].includes(region) ? "imperial" : "metric";
+};
+const FT_PER_M = 3.28084;
+
+// Contour lines from Mapbox Terrain v2. Its `contour` layer is metric only:
+// `ele` in metres, lines every 10 m at high zoom, and `index` 5 / 10 on the
+// major ones. Imperial keeps those lines and converts only the label, so feet
+// read as 328 ft, 361 ft... rather than round numbers.
+const CONTOUR_SRC = "rontomap-contours";
+const CONTOUR_LINES = "rontomap-contour-lines";
+const CONTOUR_LABELS = "rontomap-contour-labels";
+const contourLabel = (units) =>
+  units === "imperial"
+    ? ["concat", ["to-string", ["round", ["*", ["get", "ele"], FT_PER_M]]], " ft"]
+    : ["concat", ["to-string", ["get", "ele"]], " m"];
+const isMajorContour = ["match", ["get", "index"], [5, 10], true, false];
+// contourUnits is kept by setContourUnits (the units effect) and read here, so
+// a style change re-adds the labels in the current system. tone: "light" for the light street style, "dark" for the
+// dark and satellite ones, where brown lines would vanish.
+let contourUnits = "metric";
+function ensureContourLayers(map, tone) {
+  if (!map.getSource(CONTOUR_SRC)) {
+    map.addSource(CONTOUR_SRC, { type: "vector", url: "mapbox://mapbox.mapbox-terrain-v2" });
+  }
+  const lineColor = tone === "light" ? "rgba(140, 100, 60, 0.45)" : "rgba(255, 255, 255, 0.3)";
+  const textColor = tone === "light" ? "#8c643c" : "#dddddd";
+  const halo = tone === "light" ? "rgba(255, 255, 255, 0.8)" : "rgba(0, 0, 0, 0.6)";
+  if (!map.getLayer(CONTOUR_LINES)) {
+    map.addLayer({
+      id: CONTOUR_LINES,
+      type: "line",
+      source: CONTOUR_SRC,
+      "source-layer": "contour",
+      minzoom: 11,
+      // Under roads and labels in the Standard-based styles.
+      slot: "bottom",
+      paint: {
+        "line-color": lineColor,
+        "line-width": ["case", isMajorContour, 1.2, 0.6],
+        "line-emissive-strength": 1,
+      },
+    });
+  }
+  if (!map.getLayer(CONTOUR_LABELS)) {
+    map.addLayer({
+      id: CONTOUR_LABELS,
+      type: "symbol",
+      source: CONTOUR_SRC,
+      "source-layer": "contour",
+      minzoom: 13,
+      filter: isMajorContour,
+      slot: "bottom",
+      layout: {
+        "symbol-placement": "line",
+        "symbol-spacing": 300,
+        "text-field": contourLabel(contourUnits),
+        "text-size": 10,
+        "text-max-angle": 30,
+      },
+      paint: {
+        "text-color": textColor,
+        "text-halo-color": halo,
+        "text-halo-width": 1.2,
+        "text-emissive-strength": 1,
+      },
+    });
+  }
+}
+function setContourUnits(map, units) {
+  contourUnits = units;
+  if (map?.getLayer?.(CONTOUR_LABELS)) map.setLayoutProperty(CONTOUR_LABELS, "text-field", contourLabel(units));
+}
+const M_PER_MI = 1609.344;
 
 // How close the user has to stand to the point a trace starts, resumes at, or
 // ends at. One rule for all three, so a trace can't be joined out of nowhere.
@@ -772,6 +865,81 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
   );
 }
 
+// A tracing record's elevation: the profile along the walked distance and its
+// totals. Same card as FilterModal. record: { name, elevation } or null, where
+// elevation is { source, ascent, descent, min, max, profile: [[d, h], ...] }.
+function ElevationModal({ record, isDark, onClose, formatDistance, formatElevation }) {
+  const isOpen = !!record;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+  const el = record.elevation;
+  const prof = el.profile || [];
+  const W = 320;
+  const H = 160;
+  const padL = 40;
+  const padR = 8;
+  const padT = 10;
+  const padB = 22;
+  const dMax = Math.max(1, prof[prof.length - 1]?.[0] ?? 1);
+  // A little room above and below, and never a flat-line scale on flat ground.
+  const span = Math.max(10, el.max - el.min);
+  const hLo = el.min - span * 0.1;
+  const hHi = el.max + span * 0.1;
+  const x = (d) => padL + (d / dMax) * (W - padL - padR);
+  const y = (h) => padT + (1 - (h - hLo) / (hHi - hLo)) * (H - padT - padB);
+  const linePts = prof.map(([d, h]) => `${x(d).toFixed(1)},${y(h).toFixed(1)}`).join(" ");
+  const areaPts = `${x(0).toFixed(1)},${(H - padB).toFixed(1)} ${linePts} ${x(dMax).toFixed(1)},${(H - padB).toFixed(1)}`;
+  const grid = isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.12)";
+  const text = isDark ? "#bbb" : "#666";
+  return (
+    <>
+      <div
+        className="filter-modal-backdrop"
+        onClick={onClose}
+        onContextMenu={(e) => { e.preventDefault(); onClose(); }}
+      />
+      <div className={`filter-modal elevation-modal${isDark ? " filter-modal-dark" : ""}`} role="dialog" aria-modal="true">
+        <h2 className="filter-modal-header">{record.name}</h2>
+        <div className="filter-modal-rows">
+          <svg className="elevation-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Elevation profile">
+            {[el.max, el.min].map((h) => (
+              <g key={h}>
+                <line x1={padL} x2={W - padR} y1={y(h)} y2={y(h)} stroke={grid} strokeWidth="1" />
+                <text x={padL - 4} y={y(h) + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(h)}</text>
+              </g>
+            ))}
+            <line x1={padL} x2={W - padR} y1={H - padB} y2={H - padB} stroke={grid} strokeWidth="1" />
+            <polygon points={areaPts} fill="rgba(255, 136, 0, 0.15)" />
+            <polyline points={linePts} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
+            <text x={padL} y={H - 6} fontSize="10" fill={text}>0</text>
+            <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(dMax)}</text>
+          </svg>
+          <div className="elevation-stats">
+            <div><span>Ascent</span><strong>{`↑ ${formatElevation(el.ascent)}`}</strong></div>
+            <div><span>Descent</span><strong>{`↓ ${formatElevation(el.descent)}`}</strong></div>
+            <div><span>Lowest</span><strong>{formatElevation(el.min)}</strong></div>
+            <div><span>Highest</span><strong>{formatElevation(el.max)}</strong></div>
+          </div>
+          <p className="keep-modal-message elevation-source">
+            {el.source === "terrain" ? "From terrain data." : "From GPS (approximate)."}
+          </p>
+        </div>
+        <div className="filter-modal-buttons chooser-buttons">
+          <button type="button" className="filter-modal-button chooser-cancel" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 // Create an <ion-icon> DOM element for use in Mapbox map controls.
 function createIonIcon(iconData, size = "20px", color) {
   const el = document.createElement("ion-icon");
@@ -1026,6 +1194,28 @@ export default function Map() {
   const [defaultPitchOnUserTrackingBearing, setDefaultPitchOnUserTrackingBearing] = useState(60);
   const [defaultBearing, setDefaultBearing] = useState(0);
   const [showAbout, setShowAbout] = useState(false);
+  const [units, setUnitsState] = useState(detectUnits);
+  // Read by formatDistance, which also runs from native notification and map
+  // callbacks; kept in step during render so a re-render already formats in
+  // the new system.
+  const unitsRef = useRef(units);
+  unitsRef.current = units;
+  const scaleControlRef = useRef(null);
+  const setUnits = (u) => {
+    try { localStorage.setItem(UNITS_KEY, u); } catch { /* storage blocked */ }
+    setUnitsState(u);
+  };
+  // The scale ruler's click handler is bound once, at map init.
+  const toggleUnitsRef = useRef(null);
+  toggleUnitsRef.current = () => {
+    const next = unitsRef.current === "imperial" ? "metric" : "imperial";
+    setUnits(next);
+    showToast(next === "imperial" ? "Units: Imperial (mi, ft)" : "Units: Metric (km, m)", 2000);
+  };
+  useEffect(() => {
+    scaleControlRef.current?.setUnit(units);
+    try { setContourUnits(mapRef.current, units); } catch { /* style mid-change: re-added in the new units */ }
+  }, [units]);
   const [markerMenu, setMarkerMenu] = useState(null); // { marker }
   const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
   const [mapClickMenu, setMapClickMenu] = useState(null); // { lngLat, x, y }
@@ -1346,8 +1536,13 @@ export default function Map() {
   // came, and when the current outage was noticed (null while the signal is
   // fine). gpsLost drives the route pill.
   const lastGoodFixAtRef = useRef(0);
+  // GPS altitude along the trace in progress, { d, h, acc } by distance walked:
+  // the elevation fallback for when terrain data cannot be fetched.
+  const traceAltSamplesRef = useRef([]);
   const gapStartedAtRef = useRef(null);
   const [gpsLost, setGpsLost] = useState(false);
+  // The tracing record whose elevation profile is open: { name, elevation }.
+  const [elevationRecord, setElevationRecord] = useState(null);
   // While a route or trace is being followed, notice when usable fixes stop
   // coming. Nothing is paused - the user is still moving, and the trace's
   // clock keeps running - they are only told why the progress stands still.
@@ -2019,9 +2214,16 @@ export default function Map() {
 
   const formatDistance = (meters) => {
     if (meters == null) return "";
+    if (unitsRef.current === "imperial") {
+      if (meters < M_PER_MI / 10) return `${Math.round(meters * FT_PER_M)} ft`;
+      return `${(meters / M_PER_MI).toFixed(1)} mi`;
+    }
     if (meters < 1000) return `${Math.round(meters)} m`;
     return `${(meters / 1000).toFixed(1)} km`;
   };
+
+  const formatElevation = (meters) =>
+    unitsRef.current === "imperial" ? `${Math.round(meters * FT_PER_M)} ft` : `${Math.round(meters)} m`;
 
   const formatDuration = (seconds) => {
     if (seconds == null) return "";
@@ -4360,6 +4562,9 @@ export default function Map() {
             passedPathCoordsRef.current = passedCoords;
             h.updatePassedPathLine(passedCoords, path.roadSnap);
             const passedDist = haversineDistance(passedCoords);
+            if (isTracingPathRef.current && Number.isFinite(e.coords.altitude)) {
+              traceAltSamplesRef.current.push({ d: passedDist, h: e.coords.altitude, acc: e.coords.altitudeAccuracy });
+            }
             // Feed the live distance to the route notification (it ticks the
             // time itself).
             RecordingNotification.setStats({ slot: "route", distanceText: formatDistance(passedDist) }).catch(() => {});
@@ -5174,7 +5379,30 @@ export default function Map() {
       }
     }
 
-    mapRef.current.addControl(new mapboxgl.ScaleControl({ maxWidth: 100 }), "bottom-left");
+    scaleControlRef.current = new mapboxgl.ScaleControl({ maxWidth: 100, unit: unitsRef.current });
+    mapRef.current.addControl(scaleControlRef.current, "bottom-left");
+    // The ruler doubles as the units switch (About says so).
+    {
+      const scaleEl = scaleControlRef.current._container;
+      if (scaleEl) {
+        scaleEl.classList.add("scale-units-toggle");
+        scaleEl.setAttribute("role", "button");
+        scaleEl.setAttribute("tabindex", "0");
+        // The same tooltip as About's. Mapbox rewrites the ruler's innerHTML
+        // on every move (and on setUnit), which drops the appended tooltip,
+        // so it is put back after each rewrite.
+        const scaleTip = addMapControlTooltip(scaleEl, "Change Units", "above").tooltip;
+        new MutationObserver(() => {
+          if (!scaleEl.contains(scaleTip)) scaleEl.appendChild(scaleTip);
+        }).observe(scaleEl, { childList: true });
+        scaleEl.addEventListener("click", () => toggleUnitsRef.current?.());
+        scaleEl.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          toggleUnitsRef.current?.();
+        });
+      }
+    }
     mapRef.current.addControl(new mapboxgl.AttributionControl({ compact: true }), "bottom-left");
 
     // On small screens, hide scale + logo when attribution is expanded
@@ -5834,6 +6062,12 @@ export default function Map() {
         bearing,
         pitch,
       });
+      // First, so the paths added below draw over the contours.
+      try {
+        ensureContourLayers(map, mapStyle.includes(MAP_STYLE_IDS.rontomap_streets_light) ? "light" : "dark");
+      } catch (err) {
+        console.warn("Contour layers failed:", err);
+      }
       pathsRef.current.forEach((path) => {
         pathHelpersRef.current.ensurePathLayer(path);
         pathHelpersRef.current.updatePathLine(path);
@@ -9627,24 +9861,14 @@ export default function Map() {
   const nearLngLat = (pos) =>
     !!userFix && !!pos && haversineDistance([userFix, pos]) <= TRACE_NEAR_M;
   const nearTraceAnchor = (path) => !!path && nearLngLat(traceAnchorPos(path).pos);
-  const nearPath = (path) => {
-    if (!userFix || !path) return false;
-    const h = pathHelpersRef.current;
-    let line = null;
-    try { line = h?.getRenderedLine?.(path); } catch { line = null; }
-    if (!line || line.length < 2) line = (path.vertices || []).map((v) => v.lngLat).filter(Boolean);
-    if (line.length === 0) return false;
-    if (line.length === 1) return nearLngLat(line[0]);
-    return nearLngLat(h.closestPointOnLine(line, userFix));
-  };
   const nearPoint = (target) => {
     const p = target?.getLngLat?.();
     return !!p && nearLngLat([p.lng, p.lat]);
   };
 
-  // Entering trace mode asks nothing of the user's position: the trace can be
-  // laid out from anywhere and walked to. Only Start checks that the user is at
-  // the start point, and says so if they are not.
+  // Entering trace mode asks nothing of the user's position itself. The detail
+  // panel's Trace icon only calls it near the trace anchor (see the ribbon
+  // there); Start checks the start point again, and says so if it is missed.
   // Reached from the Trace side action in either the features list or the
   // detail panel, so the path is the row's when it has one and the selected one
   // otherwise.
@@ -12178,6 +12402,7 @@ export default function Map() {
     // the start. Resuming folds the paused span into the accumulator instead.
     if (isTracingPathRef.current) {
       if (!resume || traceStartTimeRef.current == null) {
+        traceAltSamplesRef.current = [];
         traceStartTimeRef.current = Date.now();
         tracePauseAccumulatedRef.current = 0;
         tracePauseStartRef.current = null;
@@ -12551,6 +12776,13 @@ export default function Map() {
     // listed, on the grounds that reaching it with records outstanding means
     // the trace ended without completing.
     traceSightRecordsRef.current = [];
+    // The walked line and the GPS altitudes, for the record's elevation -
+    // taken before the teardown resets the path.
+    let walkedLine = null;
+    try { walkedLine = path ? pathHelpersRef.current.getRenderedLine(path) : null; } catch { walkedLine = null; }
+    if (!walkedLine || walkedLine.length < 2) walkedLine = path ? path.vertices.map((v) => v.lngLat) : null;
+    const altSamples = traceAltSamplesRef.current;
+    traceAltSamplesRef.current = [];
     // endNavigation leaves bearing tracking, whose own 1 s camera move puts
     // back the pitch the map had before - so the reset below waits it out.
     const wasTrackingBearing = !!locationControlRef.current?.isTrackingBearing?.();
@@ -12580,6 +12812,19 @@ export default function Map() {
       map.easeTo({ pitch: 0, duration: 500 });
     }, wasTrackingBearing ? 1100 : 0);
     showToast("Tracing completed.", 3000);
+    // Elevation arrives a moment later: terrain tiles are fetched, or the GPS
+    // altitudes stand in. The record is complete without it either way.
+    const rec = recId ? path._traces.find((r) => r.id === recId) : null;
+    if (rec && walkedLine && walkedLine.length >= 2) {
+      computeTraceElevation(walkedLine, altSamples)
+        .then((elevation) => {
+          if (!elevation || !path._traces?.includes(rec)) return;
+          rec.elevation = elevation;
+          persistSavedFeatures();
+          bumpFeaturesVersion();
+        })
+        .catch(() => {});
+    }
   };
   // Reached from the geolocate handler, which is wired up once at map setup.
   completeTracingRef.current = completeTracing;
@@ -14087,16 +14332,16 @@ export default function Map() {
           isEmbeddedRef.current
             ? [
                 "Tilt the map: Use two fingers in parallel on a touchscreen, or right/wheel-click and drag with a mouse.",
-                ...(embedGeolocationRef.current
-                  ? ["Location tracking: Click location icon for tracking, click once more to follow direction."]
-                  : []),
+                KEYBOARD_HELP,
                 "Full screen: Double-click to enter/exit.",
+                "Units: Change by clicking on the ruler.",
                 "Open the full app: Click the RontoMap logo, top left.",
               ].join("\n\n")
             : "Add features: Long-press or right-click on the map to add a marker or path.\n\n" +
               "Tilt the map: Use two fingers in parallel on touchscreen or right/wheel-click and drag with mouse.\n\n" +
-              "Location tracking: Click location icon for tracking, click once more to follow direction. \n\n" +
+              `${KEYBOARD_HELP}\n\n` +
               "Full screen: Double-click to enter/exit.\n\n" +
+              "Units: Change by clicking on the ruler.\n\n" +
               "Web App:\nrontomap.web.app"
         }
         buttons={[
@@ -14415,6 +14660,13 @@ export default function Map() {
         value={featListFilter}
         onCancel={() => setFilterAlert(false)}
         onApply={(next) => { setFeatListFilter(next); setFilterAlert(false); }}
+      />
+      <ElevationModal
+        record={elevationRecord}
+        isDark={idMapStyle === "rontomap_streets_dark"}
+        onClose={() => setElevationRecord(null)}
+        formatDistance={formatDistance}
+        formatElevation={formatElevation}
       />
       <ChooserModal
         chooser={chooser}
@@ -15936,16 +16188,25 @@ export default function Map() {
                         is - see recordVisit. */}
                     {/* Dimmed away from the feature. A dimmed marker or sight
                         still answers with recordVisit's own toast and records
-                        nothing; a dimmed path says so and opens the trace
-                        anyway - it can be walked to, and Start stays dimmed
-                        until the user is at its start. */}
+                        nothing; a path is lit only at its start (or at the
+                        last traced point of a paused trace), and a dimmed
+                        path only says so - it does not enter trace mode. */}
                     <ActionIconButton
                       label={isPath ? "Trace path" : `Record visit to ${featureNoun}`}
-                      className={`action-icon-btn${(isPath ? nearPath(selectedFeature?.path) : nearPoint(selectedTarget)) ? "" : " panel-filter-off"}`}
+                      className={`action-icon-btn${(isPath ? nearTraceAnchor(selectedFeature?.path) : nearPoint(selectedTarget)) ? "" : " panel-filter-off"}`}
                       onClick={isPath
                         ? () => {
-                            if (!nearPath(selectedFeature?.path)) {
-                              showToast(userFix ? "You need to be near the path to trace it." : "Enable location to trace path.", 3000);
+                            const p = selectedFeature?.path;
+                            if (!nearTraceAnchor(p)) {
+                              showToast(
+                                !userFix
+                                  ? "Enable location to trace path."
+                                  : traceAnchorPos(p).resuming
+                                    ? "You need to be near the last traced point."
+                                    : "You need to be near the path start point.",
+                                3000,
+                              );
+                              return;
                             }
                             handleFeatureTrace();
                           }
@@ -16293,6 +16554,7 @@ export default function Map() {
                       ? `${formatClock(rec.startedAt)} \u2013 ${formatClock(rec.finishedAt)}`
                       : formatClock(rec.startedAt),
                     isSpan && rec.durationMs != null ? formatDuration(rec.durationMs / 1000) : null,
+                    rec.elevation ? `\u2191 ${formatElevation(rec.elevation.ascent)} \u00b7 \u2193 ${formatElevation(rec.elevation.descent)}` : null,
                   ].filter(Boolean).join(" \u00b7 ");
                   return (
                     <div
@@ -16312,6 +16574,14 @@ export default function Map() {
                       </div>
                       {(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
                         <div className="panel-name-actions">
+                          {rec.elevation?.profile?.length >= 2 && (
+                            <ActionIconButton
+                              label="Elevation profile"
+                              onClick={(e) => { e.stopPropagation(); setElevationRecord({ name, elevation: rec.elevation }); }}
+                            >
+                              <IonIcon icon={analyticsOutline} />
+                            </ActionIconButton>
+                          )}
                           <ActionIconButton
                             label="Set name to tracing record"
                             onClick={(e) => {

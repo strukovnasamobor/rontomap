@@ -58,6 +58,20 @@
  * @property {number} startedAt - epoch ms
  * @property {number} finishedAt - epoch ms
  * @property {number} durationMs
+ * @property {RontoTraceElevation} [elevation] - added shortly after completion; absent when
+ *   neither terrain data nor GPS altitude was available
+ */
+
+/**
+ * Elevation along a completed trace (see services/elevation.js). Metres, rounded.
+ *
+ * @typedef {Object} RontoTraceElevation
+ * @property {"terrain"|"gps"} source - Mapbox terrain model, or the phone's GPS altitude as fallback
+ * @property {number} ascent - total climb, counted with hysteresis (3 m terrain, 5 m GPS)
+ * @property {number} descent
+ * @property {number} min
+ * @property {number} max
+ * @property {Array<[number, number]>} profile - [distance along the path, elevation], at most 200 points
  */
 
 /**
