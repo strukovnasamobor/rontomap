@@ -336,6 +336,18 @@ const OPEN_COLLECTION_KEY = "rontomap_open_collection";
 // ends at. One rule for all three, so a trace can't be joined out of nowhere.
 const TRACE_NEAR_M = 10;
 
+// GPS outages while navigating or tracing - a tunnel, mostly. A fix less
+// precise than this is a phone guessing (cell or wifi positions, a drifting
+// last fix) and moves nothing: no progress, no off-path, no lost point.
+const TRACE_MAX_ACCURACY_M = 25;
+// This long without a usable fix and the user is told the signal is gone.
+const GPS_LOST_MS = 8000;
+// When the signal comes back further along the line, the stretch skipped is
+// taken as walked if it could have been covered in the time lost, at this
+// speed (m/s) for the path's travel mode. Further than that is a shortcut.
+const GAP_MAX_SPEED = { foot: 3, bike: 12, car: 40 };
+const GAP_SLACK_M = 30;
+
 
 const RDP_TOLERANCE = 0.00005;
 const rdpSimplify = (coords, tolerance) => {
@@ -1090,14 +1102,20 @@ export default function Map() {
     onPointerEnter: (e) => { if (e.pointerType === "mouse") setHoveredDetailRow(key); },
     onPointerLeave: (e) => { if (e.pointerType === "mouse") setHoveredDetailRow((cur) => (cur === key ? null : cur)); },
   });
-  // A detail row's ⋮ on a touch screen, standing in for the hover a mouse
-  // has: always there while the row's actions are hidden, a tap reveals them.
-  // Mouse users get the actions on hover and never see it.
-  const detailDots = (shown, reveal) => (touchUI && !shown ? (
-    <ActionIconButton label="Show actions" onClick={(e) => { e.stopPropagation(); reveal(); }}>
-      <IonIcon icon={ellipsisVerticalOutline} />
+  // The grey eye-off that marks a hidden row. On a touch screen it is also the
+  // way back: one tap unhides, without opening the row's actions first. A
+  // mouse keeps it a plain mark - hovering already shows the Show action.
+  const hiddenMark = (onUnhide) => (touchUI ? (
+    <ActionIconButton
+      className="action-icon-btn row-dots-btn"
+      label="Unhide"
+      onClick={(e) => { e.stopPropagation(); onUnhide(); }}
+    >
+      <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
     </ActionIconButton>
-  ) : null);
+  ) : (
+    <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
+  ));
   const [descActionsOpen, setDescActionsOpen] = useState(false);
   // Which tracing record row has its actions revealed, by record id.
   const [traceActionsOpenId, setTraceActionsOpenId] = useState(null);
@@ -1324,6 +1342,33 @@ export default function Map() {
   // Where a trace lost the path. While it is set, the traced progress is frozen
   // there: the user has to rejoin near it before the trace advances again.
   const traceLostPointRef = useRef(null);
+  // GPS outage bookkeeping (see TRACE_MAX_ACCURACY_M): when the last usable fix
+  // came, and when the current outage was noticed (null while the signal is
+  // fine). gpsLost drives the route pill.
+  const lastGoodFixAtRef = useRef(0);
+  const gapStartedAtRef = useRef(null);
+  const [gpsLost, setGpsLost] = useState(false);
+  // While a route or trace is being followed, notice when usable fixes stop
+  // coming. Nothing is paused - the user is still moving, and the trace's
+  // clock keeps running - they are only told why the progress stands still.
+  useEffect(() => {
+    if (!isNavigationTracking) return;
+    lastGoodFixAtRef.current = Date.now();
+    gapStartedAtRef.current = null;
+    const id = setInterval(() => {
+      if (gapStartedAtRef.current != null) return;
+      if (Date.now() - lastGoodFixAtRef.current <= GPS_LOST_MS) return;
+      gapStartedAtRef.current = Date.now();
+      setGpsLost(true);
+      showToast(`GPS signal lost - ${isTracingPathRef.current ? "tracing" : "navigation"} continues when it is back.`, 4000);
+    }, 1000);
+    return () => {
+      clearInterval(id);
+      gapStartedAtRef.current = null;
+      setGpsLost(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNavigationTracking]);
   // The user's last fix as state, [lng, lat], so the trace controls can dim
   // when the user is not where they would work. The location control keeps
   // its own copy for everything else; this one only moves when the fix moves
@@ -4193,6 +4238,22 @@ export default function Map() {
         const h = pathHelpersRef.current;
         const userPos = [long, lat];
 
+        // An imprecise fix counts as no fix at all for progress (the dot still
+        // moves). A usable one after an outage ends it, and remembers how long
+        // the outage was, for bridging the stretch walked without a signal.
+        const acc = e.coords.accuracy;
+        const goodFix = !Number.isFinite(acc) || acc <= TRACE_MAX_ACCURACY_M;
+        let gapMs = 0;
+        if (goodFix) {
+          if (gapStartedAtRef.current != null) {
+            gapMs = Date.now() - lastGoodFixAtRef.current;
+            gapStartedAtRef.current = null;
+            setGpsLost(false);
+            showToast("GPS signal back.", 2000);
+          }
+          lastGoodFixAtRef.current = Date.now();
+        }
+
         let renderedLine, point, segmentIndex, paramT, distMeters;
         if (_routeSnapResult) {
           renderedLine = _routeSnapResult.renderedLine;
@@ -4212,7 +4273,7 @@ export default function Map() {
           }
         }
 
-        if (renderedLine.length >= 2) {
+        if (renderedLine.length >= 2 && goodFix) {
           if (distMeters > OFF_PATH_THRESHOLD) {
             // User is off-path
             if (!isOffPathRef.current) {
@@ -4257,6 +4318,24 @@ export default function Map() {
             const lostPoint = traceLostPointRef.current;
             if (lostPoint && haversineDistance([point, lostPoint]) <= TRACE_NEAR_M) {
               traceLostPointRef.current = null;
+            }
+
+            // Back from a GPS outage further along the line (a tunnel): the
+            // stretch in between counts as walked if it could have been
+            // covered in the time the signal was gone. Further than that is a
+            // shortcut, and the lost point keeps holding the progress.
+            if (gapMs > 0 && traceLostPointRef.current) {
+              const si0 = routeSplitIndexRef.current;
+              const st0 = routeSplitTRef.current;
+              const ahead = segmentIndex > si0 || (segmentIndex === si0 && paramT >= st0);
+              if (ahead) {
+                const a = renderedLine[si0];
+                const b = renderedLine[si0 + 1] || a;
+                const splitPos = [a[0] + st0 * (b[0] - a[0]), a[1] + st0 * (b[1] - a[1])];
+                const skipped = haversineDistance([splitPos, ...renderedLine.slice(si0 + 1, segmentIndex + 1), point]);
+                const speed = GAP_MAX_SPEED[path.roadSnap] ?? GAP_MAX_SPEED.foot;
+                if (skipped <= (gapMs / 1000) * speed + GAP_SLACK_M) traceLostPointRef.current = null;
+              }
             }
 
             // Enforce forward-only split (prevent GPS jitter causing backward jumps)
@@ -14709,8 +14788,8 @@ export default function Map() {
           )}
           {routeDistance != null && (
             <div className="route-info">
-              <span>{formatDistance(routeDistance)}</span>
-              {routeDuration != null && (
+              <span>{gpsLost ? "GPS lost" : formatDistance(routeDistance)}</span>
+              {!gpsLost && routeDuration != null && (
                 <>
                   <span className="route-info-separator">&middot;</span>
                   <span>{formatDuration(routeDuration)}</span>
@@ -14979,9 +15058,10 @@ export default function Map() {
                       </div>
                       {/* The icon marks only what was hidden itself; a row hidden
                           through its folder is just dimmed. */}
-                      {!!row.ref._hidden && !showActions && (
-                        <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
-                      )}
+                      {/* In selection mode the pointer reveals no actions, so
+                          the mark stays put under it too. */}
+                      {!!row.ref._hidden && !(showActions && !selectMode) &&
+                        hiddenMark(() => handleFeatureToggleVisibility(row))}
                       {selectMode && (
                         <>
                           {/* The tick is ALWAYS there while picking: it is what
@@ -15014,7 +15094,7 @@ export default function Map() {
                           the row itself opens it. */}
                       {touchUI && !selectMode && !showActions && (
                         <ActionIconButton
-                          label="Show actions"
+                          className="action-icon-btn row-dots-btn" label="Show actions"
                           onClick={(e) => { e.stopPropagation(); selectFeatureListRow(row); }}
                         >
                           <IonIcon icon={ellipsisVerticalOutline} />
@@ -15281,16 +15361,7 @@ export default function Map() {
                   <IonIcon icon={closeOutline} />
                 </ActionIconButton>
               </div>
-            ) : !regionActionsShown("__base__") ? (
-              touchUI && (
-                <ActionIconButton
-                  label="Show actions"
-                  onClick={(e) => { e.stopPropagation(); setShownRegionId("__base__"); }}
-                >
-                  <IonIcon icon={ellipsisVerticalOutline} />
-                </ActionIconButton>
-              )
-            ) : (
+            ) : !regionActionsShown("__base__") ? null : (
               (
                 <>
                   <ActionIconButton
@@ -15639,21 +15710,8 @@ export default function Map() {
                       </div>
                       {/* No eye-off on an unfinished region: it is not hidden,
                           it is empty, and there is nothing to unhide. */}
-                      {hiddenRegionIds.has(r.id) && !r.incomplete && !regionActionsShown(r.id) && (
-                        <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
-                      )}
-                      {touchUI && !regionActionsShown(r.id) && (
-                        <ActionIconButton
-                          label="Show actions"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setShownRegionId(r.id);
-                            zoomOutToFitCoords(regionMapCoords(r));
-                          }}
-                        >
-                          <IonIcon icon={ellipsisVerticalOutline} />
-                        </ActionIconButton>
-                      )}
+                      {hiddenRegionIds.has(r.id) && !r.incomplete && !regionActionsShown(r.id) &&
+                        hiddenMark(() => toggleRegionHidden(r.id))}
                       {regionActionsShown(r.id) && (
                         r.incomplete ? (
                           // Nothing to rename into use, nothing to update, and
@@ -16004,10 +16062,8 @@ export default function Map() {
                     <span className="panel-list-name">{headerName}</span>
                     <span className="panel-list-info">{headerInfo}</span>
                   </div>
-                  {!!selectedTarget?._hidden && !(detailsActionsOpen || hoveredDetailRow === "header") && (
-                    <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
-                  )}
-                  {detailDots(detailsActionsOpen || hoveredDetailRow === "header", () => setDetailsActionsOpen(true))}
+                  {!!selectedTarget?._hidden && !(detailsActionsOpen || hoveredDetailRow === "header") &&
+                    hiddenMark(() => handleFeatureToggleVisibility())}
                   {(detailsActionsOpen || hoveredDetailRow === "header") && (
                     <div className="panel-name-actions">
                       {isPath && (
@@ -16083,7 +16139,6 @@ export default function Map() {
                       <span className="panel-list-name">Sights</span>
                       <span className="panel-list-info">{`${n} sight${n === 1 ? "" : "s"}`}</span>
                     </div>
-                    {detailDots(sightsOpen || hoveredDetailRow === "sights", () => setSightsOpen(true))}
                     {(sightsOpen || hoveredDetailRow === "sights") && (
                       <div className="panel-name-actions">
                         <ActionIconButton
@@ -16137,12 +16192,11 @@ export default function Map() {
                           {`${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)}`}
                         </span>
                       </div>
-                      {!!sight._hidden && !showActions && (
-                        <IonIcon icon={eyeOffOutline} className="panel-hidden-indicator" />
-                      )}
+                      {!!sight._hidden && !showActions &&
+                        hiddenMark(() => handleFeatureToggleVisibility({ ref: sight }))}
                       {touchUI && !showActions && (
                         <ActionIconButton
-                          label="Show actions"
+                          className="action-icon-btn row-dots-btn" label="Show actions"
                           onClick={(e) => { e.stopPropagation(); revealSightRow(sight); }}
                         >
                           <IonIcon icon={ellipsisVerticalOutline} />
@@ -16256,7 +16310,6 @@ export default function Map() {
                         <span className="panel-list-name">{name}</span>
                         <span className="panel-list-info">{info}</span>
                       </div>
-                      {detailDots(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id, () => setTraceActionsOpenId(rec.id))}
                       {(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
                         <div className="panel-name-actions">
                           <ActionIconButton
