@@ -277,6 +277,25 @@ NAVIGATION & TRACING PATH
     - when the user leaves the path the traced progress stays at the point where he left it,
       it continues only when he returns within 10 m of that point,
       returning anywhere else does not trace the skipped part
+    - and he is TOLD, by a standing status line - the one toast that is not news but a state. It
+      appears while something is wrong and goes by itself when it is not, which is the only way the
+      pin above can be honest: a progress that silently stops looks exactly like one that works
+        - "GPS signal lost - tracing continues when it is back." while no usable fix has arrived
+          for 8 s (a fix worse than 25 m is no fix). Replaces the four-second message that used to
+          say it once and then leave the screen looking normal
+        - "Off the path - tracing is held where you left it." while more than 30 m off the line
+        - "Tracing is held where you left the path - rejoin there to carry on." once back ON the
+          line but still short of the point it was left at. The state worth its own words: the
+          other two announce themselves on the map, this one looks like everything is fine
+        - "Off the route - recalculating." for NAVIGATION off its route, where a recalculation is
+          already on its way
+        - GPS outranks the rest: with no fix there is no way to know whether the path was left, so
+          saying anything about it would be a guess
+        - it cannot be dismissed - no X, and a flick leaves it where it is - because the only thing
+          that ends it is the thing it reports ending. It is cleared whenever tracking stops:
+          paused, completed or cancelled
+        - there is one toast slot, so an undo toast takes it when one appears; the status waits and
+          puts itself back within a second of the slot being free, and never steals a live message
     - the tracing is completed only when the user is near the end point (10 m)
       and the whole path is passed (unwalked path length is 0):
       show toast msg "Tracing completed.", the path returns to its normal look

@@ -913,15 +913,40 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
     const sx = ((e.clientX - r.left) / r.width) * W;
     return Math.max(0, Math.min(dMax, ((sx - padL) / (W - padL - padR)) * dMax));
   };
+  // A finger moving up or down scrolls the panel (touch-action: pan-y), so on
+  // touch the cursor waits: the browser cancels the pointer once it starts
+  // scrolling, and only a sideways drag, or a tap, moves the cursor. A mouse
+  // moves it at once.
+  const touchDownRef = useRef(null);
   const onDown = (e) => {
     e.stopPropagation();
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    if (e.pointerType === "touch") {
+      touchDownRef.current = { id: e.pointerId, d: toD(e), x: e.clientX, y: e.clientY, mode: null };
+      return;
+    }
     onCursor?.(toD(e));
   };
   const onMove = (e) => {
     if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    const down = touchDownRef.current;
+    if (down?.id === e.pointerId) {
+      if (!down.mode) {
+        const dx = Math.abs(e.clientX - down.x);
+        const dy = Math.abs(e.clientY - down.y);
+        if (dx < 6 && dy < 6) return;
+        down.mode = dx >= dy ? "scrub" : "scroll";
+      }
+      if (down.mode === "scroll") return;
+    }
     onCursor?.(toD(e));
   };
+  const onUp = (e) => {
+    const down = touchDownRef.current;
+    touchDownRef.current = null;
+    if (down?.id === e.pointerId && !down.mode) onCursor?.(down.d);
+  };
+  const onCancel = () => { touchDownRef.current = null; };
   // The detail panel closes on a swipe (left in landscape), and react-swipeable
   // listens natively on the panel, so a drag along the chart would carry the
   // panel with it. Stopped here, natively, before it gets there; the pointer
@@ -953,6 +978,8 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         aria-label="Elevation profile"
         onPointerDown={onDown}
         onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onCancel}
         onClick={(e) => e.stopPropagation()}
       >
         {[el.max, el.min].map((h) => (
@@ -1595,6 +1622,50 @@ export default function Map() {
   const lastGoodFixAtRef = useRef(0);
   const gapStartedAtRef = useRef(null);
   const [gpsLost, setGpsLost] = useState(false);
+  // Mirrored for the geolocation watcher, which reads it from a closure that
+  // outlives any one render - the same reason isTracingPathRef exists.
+  const gpsLostRef = useRef(false);
+
+  // What is WRONG right now, while a route or a trace is being followed:
+  //   "gps"      - no usable fix
+  //   "offpath"  - tracing, and the user has left the line
+  //   "rejoin"   - tracing, back ON the line but still short of the point they
+  //                left it at, so nothing is being recorded although it looks
+  //                as though it is. The state worth naming: the other three
+  //                announce themselves, this one is invisible
+  //   "offroute" - navigating, off the route, recalculation pending
+  // Derived from what the watcher already tracks, never set from two places.
+  const [trackStatus, setTrackStatus] = useState(null);
+  const trackStatusRef = useRef(null);
+  // GPS outranks the rest: without a fix there is no way to know whether the
+  // path was left at all, so saying anything about it would be a guess.
+  const nextTrackStatus = () => {
+    if (!isNavigationTrackingRef.current) return null;
+    if (gpsLostRef.current) return "gps";
+    if (isTracingPathRef.current) {
+      if (!traceLostPointRef.current) return null;
+      return isOffPathRef.current ? "offpath" : "rejoin";
+    }
+    return isOffPathRef.current ? "offroute" : null;
+  };
+  const syncTrackStatus = () => {
+    const next = nextTrackStatus();
+    if (trackStatusRef.current === next) return;
+    trackStatusRef.current = next;
+    setTrackStatus(next);
+  };
+  const trackStatusToast = (status) => {
+    const text = status === "gps"
+      ? `GPS signal lost - ${isTracingPathRef.current ? "tracing" : "navigation"} continues when it is back.`
+      : status === "offpath"
+        ? "Off the path - tracing is held where you left it."
+        : status === "rejoin"
+          ? "Tracing is held where you left the path - rejoin there to carry on."
+          : "Off the route - recalculating.";
+    // __status marks it the way __undo marks an undo toast: whoever clears a
+    // toast clears only its own kind, so neither wipes the other by accident.
+    return { text, __status: status };
+  };
   // While a route or trace is being followed, notice when usable fixes stop
   // coming. Nothing is paused - the user is still moving, and the trace's
   // clock keeps running - they are only told why the progress stands still.
@@ -1603,19 +1674,48 @@ export default function Map() {
     lastGoodFixAtRef.current = Date.now();
     gapStartedAtRef.current = null;
     const id = setInterval(() => {
-      if (gapStartedAtRef.current != null) return;
-      if (Date.now() - lastGoodFixAtRef.current <= GPS_LOST_MS) return;
-      gapStartedAtRef.current = Date.now();
-      setGpsLost(true);
-      showToast(`GPS signal lost - ${isTracingPathRef.current ? "tracing" : "navigation"} continues when it is back.`, 4000);
+      if (gapStartedAtRef.current == null && Date.now() - lastGoodFixAtRef.current > GPS_LOST_MS) {
+        gapStartedAtRef.current = Date.now();
+        gpsLostRef.current = true;
+        setGpsLost(true);
+        // No timed toast any more: the standing status line says it for as
+        // long as it is true, and stops saying it the moment it is not.
+        syncTrackStatus();
+      }
+      // There is one toast slot, and an undo toast may borrow it mid-outage.
+      // Put the status back when the slot is free again - and ONLY then, so a
+      // live message is never stolen. A functional update reads the current
+      // value without a ref for it.
+      const standing = trackStatusRef.current;
+      if (standing) {
+        setToastMsg((cur) => (cur === null ? trackStatusToast(standing) : cur));
+      }
     }, 1000);
     return () => {
       clearInterval(id);
       gapStartedAtRef.current = null;
+      gpsLostRef.current = false;
       setGpsLost(false);
+      // The one teardown that runs on every tracking -> false transition,
+      // pause included: a paused trace is not off the path, it is paused.
+      trackStatusRef.current = null;
+      setTrackStatus(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNavigationTracking]);
+  // The status owns the toast while it stands. Clearing is guarded: a toast
+  // that replaced ours stays, ours goes.
+  useEffect(() => {
+    if (trackStatus) {
+      showToast(trackStatusToast(trackStatus), 0);
+      return;
+    }
+    setToastMsg((cur) => (cur && typeof cur === "object" && cur.__status ? null : cur));
+    // showToast and trackStatusToast are stable within a render pass and
+    // depending on them would re-show the message on every unrelated change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackStatus]);
+
   // The user's last fix as state, [lng, lat], so the trace controls can dim
   // when the user is not where they would work. The location control keeps
   // its own copy for everything else; this one only moves when the fix moves
@@ -1814,9 +1914,13 @@ export default function Map() {
   // user has no reason to aim. The pill follows the finger, then either leaves
   // or springs back, like the side menu and the panel.
   const toastRef = useRef(null);
+  // What is on the pill right now, for the gesture handlers: they are built
+  // once and would otherwise read the message as it was when they were made.
+  const toastMsgRef = useRef(null);
   // A new message can land on the same pill mid-swipe, so clear whatever offset
   // and fade the gesture left behind before it is shown.
   useEffect(() => {
+    toastMsgRef.current = toastMsg;
     const el = toastRef.current;
     if (!el) return;
     el.style.transition = "";
@@ -1824,8 +1928,17 @@ export default function Map() {
     el.style.opacity = "";
   }, [toastMsg]);
 
+  // A status toast is not news but a state, so it does not go when flicked -
+  // and it must not follow the finger either: a pill that slides back looks
+  // broken rather than deliberate.
+  const toastIsStatus = () => {
+    const cur = toastMsgRef.current;
+    return !!(cur && typeof cur === "object" && cur.__status);
+  };
+
   const toastSwipe = useSwipeable({
     onSwiping: (e) => {
+      if (toastIsStatus()) return;
       const el = toastRef.current;
       if (!el) return;
       el.style.transition = "none";
@@ -1833,6 +1946,7 @@ export default function Map() {
       el.style.opacity = String(Math.max(0, 1 - Math.max(Math.abs(e.deltaX), Math.max(0, e.deltaY)) / 160));
     },
     onSwiped: (e) => {
+      if (toastIsStatus()) return;
       const el = toastRef.current;
       if (!el) return;
       const far = Math.abs(e.deltaX) > 60 || e.deltaY > 60 || e.velocity > 0.5;
@@ -4502,7 +4616,11 @@ export default function Map() {
           if (gapStartedAtRef.current != null) {
             gapMs = Date.now() - lastGoodFixAtRef.current;
             gapStartedAtRef.current = null;
+            gpsLostRef.current = false;
             setGpsLost(false);
+            // The status goes first, so this lands in an empty slot rather
+            // than fighting the line it replaces.
+            syncTrackStatus();
             showToast("GPS signal back.", 2000);
           }
           lastGoodFixAtRef.current = Date.now();
@@ -4553,6 +4671,7 @@ export default function Map() {
                   }
                 }, RENAVIGATE_DELAY);
               }
+              syncTrackStatus();
             }
             offPathCoordsRef.current.push(userPos);
           } else {
@@ -4591,6 +4710,11 @@ export default function Map() {
                 if (skipped <= (gapMs / 1000) * speed + GAP_SLACK_M) traceLostPointRef.current = null;
               }
             }
+
+            // Both ways back onto the line have been tried by now - the lost
+            // point and the outage allowance - so this is where the answer is
+            // known: still held, or walking again.
+            syncTrackStatus();
 
             // Enforce forward-only split (prevent GPS jitter causing backward jumps)
             if (
@@ -8686,6 +8810,15 @@ export default function Map() {
       if (!feature._id) feature._id = generateFeatureId();
     }
     setOpenCollectionId(source._id);
+    // A panel left open on something else (a feature's details, the offline
+    // maps) gives way to the list, now standing in what was opened, so it can
+    // be looked at and imported.
+    if (selectedFeatureRef.current || showOfflineMapsPanelRef.current) {
+      setSkipPanelAnim(true);
+      setSelectedFeature(null);
+      setShowOfflineMapsPanel(false);
+      setOpenFeaturesList(true);
+    }
     if (hydrationDoneRef.current) persistSavedFeaturesRef.current?.();
     bumpFeaturesVersion();
     // The source is saved now, so the params would only bring a second copy
@@ -12930,6 +13063,10 @@ export default function Map() {
     tracePauseStartRef.current = null;
     setIsNavigationPaused(false);
     setToastMsg(null);
+    // Blanking the toast is not enough on its own: the status would put itself
+    // straight back on the next tick if the state behind it still stood.
+    trackStatusRef.current = null;
+    setTrackStatus(null);
     setSnapMode(null);
     setForceMode(false);
     pathUndoStackRef.current = [];
@@ -16857,6 +16994,10 @@ export default function Map() {
         const actions = isObj
           ? (Array.isArray(toastMsg.actions) ? toastMsg.actions : toastMsg.action ? [toastMsg.action] : [])
           : [];
+        // A standing status has no way out: it reports a situation, and the
+        // only thing that ends it is the situation ending. Offering an X would
+        // promise otherwise, and the swipe is refused for the same reason.
+        const isStatus = isObj && !!toastMsg.__status;
         return (
           <div
             {...toastSwipe}
@@ -16870,6 +17011,7 @@ export default function Map() {
                 {a.label}
               </button>
             ))}
+            {!isStatus && (
             <button
               type="button"
               className="toast-msg-close"
@@ -16878,6 +17020,7 @@ export default function Map() {
             >
               <IonIcon icon={closeOutline} />
             </button>
+            )}
           </div>
         );
       })()}

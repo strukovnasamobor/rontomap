@@ -1182,7 +1182,7 @@ textarea.rename-modal-input {
   height: auto;
   max-height: 200px;
   margin: 4px 0 8px;
-  touch-action: none;
+  touch-action: pan-y;
   cursor: ew-resize;
   user-select: none;
 }
