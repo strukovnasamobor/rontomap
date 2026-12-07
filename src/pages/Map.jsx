@@ -64,6 +64,9 @@ import {
   cumulativeDistances,
   pointAtDistance,
   distanceAtSegment,
+  sliceLine,
+  profileRange,
+  summarize,
 } from "../services/elevation";
 import "mapbox-gl/dist/mapbox-gl.css";
 import MapboxGeocoder from "@mapbox/mapbox-gl-geocoder";
@@ -361,72 +364,18 @@ const detectUnits = () => {
 };
 const FT_PER_M = 3.28084;
 
-// Contour lines from Mapbox Terrain v2. Its `contour` layer is metric only:
-// `ele` in metres, lines every 10 m at high zoom, and `index` 5 / 10 on the
-// major ones. Imperial keeps those lines and converts only the label, so feet
-// read as 328 ft, 361 ft... rather than round numbers.
-const CONTOUR_SRC = "rontomap-contours";
-const CONTOUR_LINES = "rontomap-contour-lines";
-const CONTOUR_LABELS = "rontomap-contour-labels";
+// Contour lines are the styles' own (green, from Mapbox Terrain v2, shown
+// from z15 when the map is tilted). Their labels are written in metres in the
+// style, since the data is metric only (`ele` in metres), so imperial
+// converts the label: feet read as 328 ft, 361 ft... rather than round numbers.
+const CONTOUR_LABELS = "contours-label";
 const contourLabel = (units) =>
   units === "imperial"
     ? ["concat", ["to-string", ["round", ["*", ["get", "ele"], FT_PER_M]]], " ft"]
     : ["concat", ["to-string", ["get", "ele"]], " m"];
-const isMajorContour = ["match", ["get", "index"], [5, 10], true, false];
-// contourUnits is kept by setContourUnits (the units effect) and read here, so
-// a style change re-adds the labels in the current system. tone: "light" for the light street style, "dark" for the
-// dark and satellite ones, where brown lines would vanish.
-let contourUnits = "metric";
-function ensureContourLayers(map, tone) {
-  if (!map.getSource(CONTOUR_SRC)) {
-    map.addSource(CONTOUR_SRC, { type: "vector", url: "mapbox://mapbox.mapbox-terrain-v2" });
-  }
-  const lineColor = tone === "light" ? "rgba(140, 100, 60, 0.45)" : "rgba(255, 255, 255, 0.3)";
-  const textColor = tone === "light" ? "#8c643c" : "#dddddd";
-  const halo = tone === "light" ? "rgba(255, 255, 255, 0.8)" : "rgba(0, 0, 0, 0.6)";
-  if (!map.getLayer(CONTOUR_LINES)) {
-    map.addLayer({
-      id: CONTOUR_LINES,
-      type: "line",
-      source: CONTOUR_SRC,
-      "source-layer": "contour",
-      minzoom: 11,
-      // Under roads and labels in the Standard-based styles.
-      slot: "bottom",
-      paint: {
-        "line-color": lineColor,
-        "line-width": ["case", isMajorContour, 1.2, 0.6],
-        "line-emissive-strength": 1,
-      },
-    });
-  }
-  if (!map.getLayer(CONTOUR_LABELS)) {
-    map.addLayer({
-      id: CONTOUR_LABELS,
-      type: "symbol",
-      source: CONTOUR_SRC,
-      "source-layer": "contour",
-      minzoom: 13,
-      filter: isMajorContour,
-      slot: "bottom",
-      layout: {
-        "symbol-placement": "line",
-        "symbol-spacing": 300,
-        "text-field": contourLabel(contourUnits),
-        "text-size": 10,
-        "text-max-angle": 30,
-      },
-      paint: {
-        "text-color": textColor,
-        "text-halo-color": halo,
-        "text-halo-width": 1.2,
-        "text-emissive-strength": 1,
-      },
-    });
-  }
-}
+// Called by the units effect and again after every style load, which brings
+// the style's metric labels back.
 function setContourUnits(map, units) {
-  contourUnits = units;
   if (map?.getLayer?.(CONTOUR_LABELS)) map.setLayoutProperty(CONTOUR_LABELS, "text-field", contourLabel(units));
 }
 const M_PER_MI = 1609.344;
@@ -874,9 +823,16 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
 // A path's elevation: the profile along its length, its totals, and a cursor.
 // elevation is { source, ascent, descent, min, max, profile: [[d, h], ...] }.
 // cursorD is the distance along the path the blue line marks (null: none);
-// pressing or dragging on the chart reports a new one through onCursor - the
-// map's blue dot follows it, and dragging that dot feeds cursorD back here.
-function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor }) {
+// pressing or dragging on the blue line moves it and reports it through
+// onCursor - the map's blue dot follows it, and dragging that dot feeds
+// cursorD back here.
+//
+// Everything starts orange. Pressing elsewhere and dragging along the chart
+// picks a stretch: it turns blue here and on the path (onSelecting reports it
+// while the drag lasts), and letting go zooms the chart into it (onRange).
+// range is that stretch ([from, to] metres, or null for the whole path), and
+// Reset goes back to the whole path.
+function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor, range, onRange, onSelecting }) {
   const prof = el.profile || [];
   const W = 320;
   const H = 160;
@@ -885,14 +841,25 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
   const padT = 18;
   const padB = 22;
   const dMax = Math.max(1, prof[prof.length - 1]?.[0] ?? 1);
+  const plotW = W - padL - padR;
+  // The window shown: the picked stretch, or the whole path.
+  const [v0, v1] = range
+    ? [Math.max(0, Math.min(range[0], range[1])), Math.min(dMax, Math.max(range[0], range[1]))]
+    : [0, dMax];
+  const visible = profileRange(prof, v0, v1);
+  const vMin = visible.reduce((m, [, h]) => Math.min(m, h), Infinity);
+  const vMax = visible.reduce((m, [, h]) => Math.max(m, h), -Infinity);
   // A little room above and below, and never a flat-line scale on flat ground.
-  const span = Math.max(10, el.max - el.min);
-  const hLo = el.min - span * 0.1;
-  const hHi = el.max + span * 0.1;
-  const x = (d) => padL + (d / dMax) * (W - padL - padR);
+  const span = Math.max(10, vMax - vMin);
+  const hLo = vMin - span * 0.1;
+  const hHi = vMax + span * 0.1;
+  const x = (d) => padL + ((d - v0) / Math.max(1e-6, v1 - v0)) * plotW;
   const y = (h) => padT + (1 - (h - hLo) / (hHi - hLo)) * (H - padT - padB);
-  const linePts = prof.map(([d, h]) => `${x(d).toFixed(1)},${y(h).toFixed(1)}`).join(" ");
-  const areaPts = `${x(0).toFixed(1)},${(H - padB).toFixed(1)} ${linePts} ${x(dMax).toFixed(1)},${(H - padB).toFixed(1)}`;
+  const ptsOf = (d0, d1) =>
+    profileRange(prof, d0, d1).map(([d, h]) => `${x(d).toFixed(1)},${y(h).toFixed(1)}`).join(" ");
+  const areaOf = (d0, d1, pts) =>
+    `${x(d0).toFixed(1)},${(H - padB).toFixed(1)} ${pts} ${x(d1).toFixed(1)},${(H - padB).toFixed(1)}`;
+  const linePts = ptsOf(v0, v1);
   const grid = isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.12)";
   const text = isDark ? "#bbb" : "#666";
   // Elevation at a distance, interpolated between profile points.
@@ -911,24 +878,54 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
   const toD = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     const sx = ((e.clientX - r.left) / r.width) * W;
-    return Math.max(0, Math.min(dMax, ((sx - padL) / (W - padL - padR)) * dMax));
+    return v0 + Math.max(0, Math.min(1, (sx - padL) / plotW)) * (v1 - v0);
+  };
+  const cd = cursorD == null || cursorD < v0 - 0.5 || cursorD > v1 + 0.5 ? null : Math.max(v0, Math.min(v1, cursorD));
+  // The stretch being picked, while the drag lasts.
+  const [brush, setBrush] = useState(null); // [from, to]
+  const brushRef = useRef(null);
+  const setBrushBoth = (b) => {
+    brushRef.current = b;
+    setBrush(b);
+    onSelecting?.(b);
   };
   // A finger moving up or down scrolls the panel (touch-action: pan-y), so on
-  // touch the cursor waits: the browser cancels the pointer once it starts
-  // scrolling, and only a sideways drag, or a tap, moves the cursor. A mouse
-  // moves it at once.
+  // touch nothing happens until the move is clearly sideways; a tap moves the
+  // blue line. A mouse acts at once.
   const touchDownRef = useRef(null);
+  // What a press drags: the blue line when it lands on it, else a new stretch.
+  const grabRef = useRef(null);
+  const grabAt = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * W;
+    return cd != null && Math.abs(sx - x(cd)) <= 10 ? "cursor" : "brush";
+  };
+  const drag = (e) => {
+    const d = toD(e);
+    if (grabRef.current === "cursor") onCursor?.(d);
+    else if (grabRef.current === "brush") setBrushBoth([brushRef.current ? brushRef.current[0] : d, d]);
+  };
   const onDown = (e) => {
     e.stopPropagation();
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    grabRef.current = grabAt(e);
+    const d = toD(e);
+    brushRef.current = null;
     if (e.pointerType === "touch") {
-      touchDownRef.current = { id: e.pointerId, d: toD(e), x: e.clientX, y: e.clientY, mode: null };
+      touchDownRef.current = { id: e.pointerId, d, x: e.clientX, y: e.clientY, mode: null };
       return;
     }
-    onCursor?.(toD(e));
+    if (grabRef.current === "cursor") onCursor?.(d);
+    else setBrushBoth([d, d]);
   };
   const onMove = (e) => {
-    if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) return;
+    // The mouse pointer tells the two apart: left-right arrows on the blue
+    // line, which drags it, a crosshair elsewhere, where a drag picks a
+    // stretch.
+    if (e.pointerType === "mouse" && !grabRef.current) {
+      e.currentTarget.style.cursor = grabAt(e) === "cursor" ? "ew-resize" : "crosshair";
+    }
+    if (!e.currentTarget.hasPointerCapture?.(e.pointerId) || !grabRef.current) return;
     const down = touchDownRef.current;
     if (down?.id === e.pointerId) {
       if (!down.mode) {
@@ -936,17 +933,39 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         const dy = Math.abs(e.clientY - down.y);
         if (dx < 6 && dy < 6) return;
         down.mode = dx >= dy ? "scrub" : "scroll";
+        if (down.mode === "scrub" && grabRef.current === "brush") setBrushBoth([down.d, down.d]);
       }
       if (down.mode === "scroll") return;
     }
-    onCursor?.(toD(e));
+    drag(e);
   };
+  // Letting go of a stretch zooms into it; one too short to mean anything was
+  // a tap, and moves the blue line there instead.
   const onUp = (e) => {
     const down = touchDownRef.current;
     touchDownRef.current = null;
-    if (down?.id === e.pointerId && !down.mode) onCursor?.(down.d);
+    const b = brushRef.current;
+    const grab = grabRef.current;
+    grabRef.current = null;
+    if (b) setBrushBoth(null);
+    const tapAt = down?.id === e.pointerId && !down.mode ? down.d : null;
+    if (grab === "brush" && b) {
+      const lo = Math.min(b[0], b[1]);
+      const hi = Math.max(b[0], b[1]);
+      if (hi - lo >= Math.max(5, (v1 - v0) * 0.03)) {
+        onRange?.([lo, hi]);
+        return;
+      }
+      onCursor?.(b[0]);
+      return;
+    }
+    if (tapAt != null) onCursor?.(tapAt);
   };
-  const onCancel = () => { touchDownRef.current = null; };
+  const onCancel = () => {
+    touchDownRef.current = null;
+    grabRef.current = null;
+    if (brushRef.current) setBrushBoth(null);
+  };
   // The detail panel closes on a swipe (left in landscape), and react-swipeable
   // listens natively on the panel, so a drag along the chart would carry the
   // panel with it. Stopped here, natively, before it gets there; the pointer
@@ -965,9 +984,26 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
       el.removeEventListener("mousedown", stop);
     };
   }, []);
-  const cd = cursorD == null ? null : Math.max(0, Math.min(dMax, cursorD));
   const ch = cd == null ? null : hAt(cd);
   const cx = cd == null ? 0 : x(cd);
+  // Blue: the whole window once zoomed into a stretch, or the stretch being
+  // picked. Orange everywhere else.
+  const bLo = brush ? Math.min(brush[0], brush[1]) : null;
+  const bHi = brush ? Math.max(brush[0], brush[1]) : null;
+  const blue = brush && bHi > bLo ? [bLo, bHi] : range && !brush ? [v0, v1] : null;
+  const bluePts = blue ? ptsOf(blue[0], blue[1]) : "";
+  const orangeAreas = !blue
+    ? [areaOf(v0, v1, linePts)]
+    : [
+        blue[0] > v0 ? areaOf(v0, blue[0], ptsOf(v0, blue[0])) : null,
+        blue[1] < v1 ? areaOf(blue[1], v1, ptsOf(blue[1], v1)) : null,
+      ].filter(Boolean);
+  const stats = !range ? el : (() => {
+    const s = summarize(visible, 3);
+    return s
+      ? { ascent: Math.round(s.ascent), descent: Math.round(s.descent), min: Math.round(s.min), max: Math.round(s.max) }
+      : el;
+  })();
   return (
     <>
       <svg
@@ -982,17 +1018,19 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         onPointerCancel={onCancel}
         onClick={(e) => e.stopPropagation()}
       >
-        {[el.max, el.min].map((h) => (
-          <g key={h}>
+        {[vMax, vMin].map((h, i) => (
+          <g key={i}>
             <line x1={padL} x2={W - padR} y1={y(h)} y2={y(h)} stroke={grid} strokeWidth="1" />
             <text x={padL - 4} y={y(h) + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(h)}</text>
           </g>
         ))}
         <line x1={padL} x2={W - padR} y1={H - padB} y2={H - padB} stroke={grid} strokeWidth="1" />
-        <polygon points={areaPts} fill="rgba(255, 136, 0, 0.15)" />
+        {orangeAreas.map((pts, i) => <polygon key={i} points={pts} fill="rgba(255, 136, 0, 0.15)" />)}
         <polyline points={linePts} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
-        <text x={padL} y={H - 6} fontSize="10" fill={text}>0</text>
-        <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(dMax)}</text>
+        {bluePts && <polygon points={areaOf(blue[0], blue[1], bluePts)} fill="rgba(0, 145, 255, 0.18)" />}
+        {bluePts && <polyline points={bluePts} fill="none" stroke="#0091ff" strokeWidth="2.5" strokeLinejoin="round" />}
+        <text x={padL} y={H - 6} fontSize="10" fill={text}>{v0 > 0.5 ? formatDistance(v0) : "0"}</text>
+        <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(v1)}</text>
         {cd != null && (
           <g className="elevation-cursor">
             <line x1={cx} x2={cx} y1={padT - 4} y2={H - padB} stroke="#0091ff" strokeWidth="1.5" />
@@ -1009,11 +1047,20 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
           </g>
         )}
       </svg>
+      {range && (
+        <button
+          type="button"
+          className="elevation-reset"
+          onClick={(e) => { e.stopPropagation(); onRange?.(null); }}
+        >
+          Reset to whole path
+        </button>
+      )}
       <div className="elevation-stats">
-        <div><span>Ascent</span><strong>{`↑ ${formatElevation(el.ascent)}`}</strong></div>
-        <div><span>Descent</span><strong>{`↓ ${formatElevation(el.descent)}`}</strong></div>
-        <div><span>Lowest</span><strong>{formatElevation(el.min)}</strong></div>
-        <div><span>Highest</span><strong>{formatElevation(el.max)}</strong></div>
+        <div><span>Ascent</span><strong>{`↑ ${formatElevation(stats.ascent)}`}</strong></div>
+        <div><span>Descent</span><strong>{`↓ ${formatElevation(stats.descent)}`}</strong></div>
+        <div><span>Lowest</span><strong>{formatElevation(stats.min)}</strong></div>
+        <div><span>Highest</span><strong>{formatElevation(stats.max)}</strong></div>
       </div>
     </>
   );
@@ -1403,6 +1450,8 @@ export default function Map() {
   // mark (null until the row opens).
   const [elevationOpen, setElevationOpen] = useState(false);
   const [elevCursorD, setElevCursorD] = useState(null);
+  const [elevRange, setElevRange] = useState(null); // [from, to] metres along the path the chart is zoomed to; null: whole path
+  const [elevBrush, setElevBrush] = useState(null); // the stretch being picked on the chart, while the drag lasts
   // What the detail panel was showing before this, so coming BACK to a path
   // from one of its sights can be told from arriving at it.
   const prevSelectedFeatureRef = useRef(null);
@@ -6235,11 +6284,10 @@ export default function Map() {
         bearing,
         pitch,
       });
-      // First, so the paths added below draw over the contours.
       try {
-        ensureContourLayers(map, mapStyle.includes(MAP_STYLE_IDS.rontomap_streets_light) ? "light" : "dark");
+        setContourUnits(map, unitsRef.current);
       } catch (err) {
-        console.warn("Contour layers failed:", err);
+        console.warn("Contour labels failed:", err);
       }
       pathsRef.current.forEach((path) => {
         pathHelpersRef.current.ensurePathLayer(path);
@@ -6595,12 +6643,15 @@ export default function Map() {
       const selectedOne = path.sights?.includes(sightActionsOpen) ? sightActionsOpen : null;
       const solo = hoveredOne || selectedOne;
       const pathOnly = !solo && detailsActionsOpen;
-      if (!solo && map.getLayer(layerId)) {
+      // With the Elevation row open the path keeps its plain orange look, and
+      // the stretch picked on the chart is drawn blue over it (a layer of its
+      // own).
+      if (!solo && !elevationOpen && map.getLayer(layerId)) {
         map.setPaintProperty(layerId, "line-width", 6);
         map.setPaintProperty(layerId, "line-opacity", 0.8);
       }
       const restoreDrag = [];
-      if (!solo) {
+      if (!solo && !elevationOpen) {
         path.vertices.forEach((v) => {
           const el = v.marker.getElement();
           el.classList.add("feature-glow");
@@ -6635,7 +6686,7 @@ export default function Map() {
         restoreDrag.forEach((m) => m.setDraggable(false));
       };
     }
-  }, [selectedFeature, sightActionsOpen, hoveredSight, detailsActionsOpen]);
+  }, [selectedFeature, sightActionsOpen, hoveredSight, detailsActionsOpen, elevationOpen]);
 
   // Opening a feature that lives in a collection drills the list into that
   // collection, so the list behind the details panel shows the feature where it
@@ -9646,35 +9697,148 @@ export default function Map() {
     const h = pathHelpersRef.current;
     if (!elevDotPath || !map || !h) {
       setElevCursorD(null);
+      setElevRange(null);
       return;
     }
     let line = null;
     try { line = h.getRenderedLine(elevDotPath); } catch { line = null; }
     if (!line || line.length < 2) {
       setElevCursorD(null);
+      setElevRange(null);
       return;
     }
     const cum = cumulativeDistances(line);
-    const el = document.createElement("div");
-    el.className = "elev-cursor-dot";
-    const marker = new mapboxgl.Marker({ element: el, draggable: true })
-      .setLngLat(line[0])
-      .addTo(map);
-    marker.on("drag", () => {
-      const ll = marker.getLngLat();
-      const hit = h.closestPointOnLineWithIndex(line, [ll.lng, ll.lat]);
-      marker.setLngLat(hit.point);
-      // Under the finger, so in view: the effect below must not zoom for it.
+    const total = cum[cum.length - 1];
+    // A draggable marker held to the line: dragged, it snaps to the path and
+    // reports its distance along it.
+    const snapMarker = (className, at, onDist) => {
+      const el = document.createElement("div");
+      el.className = className;
+      const m = new mapboxgl.Marker({ element: el, draggable: true })
+        .setLngLat(at)
+        .addTo(map);
+      m.on("drag", () => {
+        const ll = m.getLngLat();
+        const hit = h.closestPointOnLineWithIndex(line, [ll.lng, ll.lat]);
+        m.setLngLat(hit.point);
+        onDist(distanceAtSegment(line, cum, hit.segmentIndex, hit.t));
+      });
+      return m;
+    };
+    // The stretch's ends on the path: an orange round start and square end,
+    // at the path's ends while the whole path is shown. Dragging one picks a
+    // stretch from the map (the chart zooms into it); both back at the path's
+    // ends is the whole path again. Added before the blue dot, so the dot
+    // stays on top of them.
+    const setEnd = (i, d) => {
+      const cur = elevDotRef.current?.range || [0, total];
+      const n = [cur[0], cur[1]];
+      n[i] = d;
+      const lo = Math.min(n[0], n[1]);
+      const hi = Math.max(n[0], n[1]);
+      setElevRange(lo <= 0.5 && hi >= total - 0.5 ? null : n);
+    };
+    const rangeMarkers = [
+      snapMarker("elev-range-start", line[0], (d) => setEnd(0, d)),
+      snapMarker("elev-range-end", line[line.length - 1], (d) => setEnd(1, d)),
+    ];
+    // The blue dot. Under the finger while dragged, so in view: the effect
+    // below must not move the map for it (fromMap).
+    const marker = snapMarker("elev-cursor-dot", line[0], (d) => {
       if (elevDotRef.current) elevDotRef.current.fromMap = true;
-      setElevCursorD(distanceAtSegment(line, cum, hit.segmentIndex, hit.t));
+      setElevCursorD(d);
     });
-    elevDotRef.current = { marker, line, cum };
+    // The range is a blue line of its own, just over the path's line (and
+    // under its invisible hit layer, so clicks still find the path). A style
+    // change drops it, so it is put back whenever the style settles again.
+    const GLOW = "elev-range-line";
+    const ensureGlow = () => {
+      try {
+        if (!map.getSource(GLOW)) {
+          map.addSource(GLOW, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+        }
+        if (!map.getLayer(GLOW)) {
+          map.addLayer({
+            id: GLOW,
+            type: "line",
+            source: GLOW,
+            layout: { "line-cap": "round", "line-join": "round" },
+            paint: {
+              "line-color": "#0091ff",
+              "line-width": 4,
+              "line-emissive-strength": 1,
+            },
+          }, map.getLayer(`${elevDotPath.layerId}-hit`) ? `${elevDotPath.layerId}-hit` : undefined);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const setGlow = (r) => {
+      if (!ensureGlow()) return;
+      const coords = r ? sliceLine(line, cum, r[0], r[1]) : [];
+      map.getSource(GLOW)?.setData(coords.length >= 2
+        ? { type: "Feature", geometry: { type: "LineString", coordinates: coords }, properties: {} }
+        : { type: "FeatureCollection", features: [] });
+    };
+    const onStyle = () => {
+      const cur = elevDotRef.current;
+      if (cur && !map.getLayer(GLOW)) setGlow(cur.range);
+    };
+    map.on("styledata", onStyle);
+    elevDotRef.current = { marker, rangeMarkers, line, cum, total, setGlow, range: null };
     setElevCursorD(0);
+    setElevRange(null);
+    setElevBrush(null);
     return () => {
       marker.remove();
+      rangeMarkers.forEach((m) => m.remove());
+      map.off("styledata", onStyle);
+      try {
+        if (map.getLayer(GLOW)) map.removeLayer(GLOW);
+        if (map.getSource(GLOW)) map.removeSource(GLOW);
+      } catch { /* style mid-change: gone with it */ }
       elevDotRef.current = null;
     };
   }, [elevDotPath]);
+
+  // Moving the blue dot from the chart can carry it off the map
+  // or behind the panel: the map moves (no zoom) just enough to bring it back
+  // into the part the panel leaves uncovered. A move made while the map is
+  // still moving is checked once it stops, against wherever the point is by
+  // then. Not when the panel leaves next to nothing uncovered.
+  const followIntoView = (getLngLat) => {
+    const map = mapRef.current;
+    const dot = elevDotRef.current;
+    if (!map || !dot) return;
+    const pan = () => {
+      if (!elevDotRef.current) return;
+      const pp = getPanelPadding();
+      const { clientWidth: vw, clientHeight: vh } = map.getContainer();
+      const left = (pp.left || 0) + 40;
+      const right = vw - (pp.right || 0) - 40;
+      const top = (pp.top || 0) + 40;
+      const bottom = vh - (pp.bottom || 0) - 40;
+      if (right - left < 40 || bottom - top < 40) return;
+      const p = map.project(getLngLat());
+      const dx = p.x < left ? p.x - left : p.x > right ? p.x - right : 0;
+      const dy = p.y < top ? p.y - top : p.y > bottom ? p.y - bottom : 0;
+      if (dx || dy) map.panBy([dx, dy], { duration: 250 });
+    };
+    if (!map.isEasing()) {
+      pan();
+    } else {
+      dot.followNext = getLngLat;
+      if (!dot.followPending) {
+        dot.followPending = true;
+        map.once("moveend", () => {
+          dot.followPending = false;
+          if (elevDotRef.current === dot) followIntoView(dot.followNext);
+        });
+      }
+    }
+  };
   useEffect(() => {
     const dot = elevDotRef.current;
     if (!dot || elevCursorD == null) return;
@@ -9685,34 +9849,23 @@ export default function Map() {
       dot.fromMap = false;
       return;
     }
-    // Scrubbing the chart can carry the dot off the map or behind the panel:
-    // zoom out until it is back in the part of the map the panel leaves
-    // uncovered. A move made while a zoom is still running is checked once
-    // that zoom ends, against wherever the dot is by then. Not when the panel
-    // leaves next to nothing uncovered - no zoom could show the dot there, and
-    // the fit would only zoom far out.
-    const map = mapRef.current;
-    if (!map) return;
-    const fit = () => {
-      const cur = elevDotRef.current;
-      if (!cur) return;
-      const pp = getPanelPadding();
-      const { clientWidth: vw, clientHeight: vh } = map.getContainer();
-      if (vw - (pp.left || 0) - (pp.right || 0) < 120 || vh - (pp.top || 0) - (pp.bottom || 0) < 120) return;
-      const ll = cur.marker.getLngLat();
-      zoomOutToFitCoords([[ll.lng, ll.lat]]);
-    };
-    if (!map.isEasing()) {
-      fit();
-    } else if (!dot.fitPending) {
-      dot.fitPending = true;
-      map.once("moveend", () => {
-        dot.fitPending = false;
-        fit();
-      });
-    }
+    followIntoView(() => dot.marker.getLngLat());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elevCursorD]);
+  // The stretch picked on the chart (or being picked) is drawn blue over the
+  // path; with none the path is plain orange. It never moves the map.
+  useEffect(() => {
+    const dot = elevDotRef.current;
+    if (!dot) return;
+    dot.range = elevBrush || elevRange;
+    dot.setGlow(dot.range);
+    // The orange ends sit at the stretch's ends, or the path's.
+    const ends = dot.range || [0, dot.total];
+    ends.forEach((d, i) => {
+      const p = pointAtDistance(dot.line, dot.cum, d);
+      if (p) dot.rangeMarkers[i].setLngLat(p);
+    });
+  }, [elevRange, elevBrush]);
 
   // While a link or file is open, it stands in for the root: the list and the
   // map never step out of it until it is imported. Every way of going "up" or
@@ -16728,6 +16881,14 @@ export default function Map() {
                           formatElevation={formatElevation}
                           cursorD={elevCursorD}
                           onCursor={setElevCursorD}
+                          range={elevRange}
+                          onRange={(r) => {
+                            setElevRange(r);
+                            // A blue line left outside the zoomed stretch
+                            // would not show on the chart: it starts it.
+                            if (r && (elevCursorD == null || elevCursorD < r[0] || elevCursorD > r[1])) setElevCursorD(r[0]);
+                          }}
+                          onSelecting={setElevBrush}
                         />
                       </div>
                     )}

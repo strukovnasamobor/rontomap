@@ -202,6 +202,41 @@ export const pointAtDistance = (line, cum, d) => {
   return line[line.length - 1];
 };
 
+// The part of the line between distances d0 and d1 (in either order), with
+// its ends interpolated.
+export const sliceLine = (line, cum, d0, d1) => {
+  if (!line || line.length < 2) return [];
+  const lo = Math.max(0, Math.min(d0, d1));
+  const hi = Math.min(cum[cum.length - 1], Math.max(d0, d1));
+  const out = [pointAtDistance(line, cum, lo)];
+  for (let i = 0; i < line.length; i++) if (cum[i] > lo && cum[i] < hi) out.push(line[i]);
+  out.push(pointAtDistance(line, cum, hi));
+  return out;
+};
+
+// The profile between distances d0 and d1 (in either order), with its end
+// points interpolated.
+export const profileRange = (profile, d0, d1) => {
+  if (!profile || profile.length === 0) return [];
+  const lo = Math.min(d0, d1);
+  const hi = Math.max(d0, d1);
+  const at = (d) => {
+    if (d <= profile[0][0]) return profile[0][1];
+    for (let i = 1; i < profile.length; i++) {
+      if (d <= profile[i][0]) {
+        const [a, ha] = profile[i - 1];
+        const [b, hb] = profile[i];
+        return b === a ? hb : ha + ((d - a) / (b - a)) * (hb - ha);
+      }
+    }
+    return profile[profile.length - 1][1];
+  };
+  const out = [[lo, at(lo)]];
+  for (const p of profile) if (p[0] > lo && p[0] < hi) out.push(p);
+  out.push([hi, at(hi)]);
+  return out;
+};
+
 // Distance along the line of a point on segment idx at fraction t.
 export const distanceAtSegment = (line, cum, idx, t) =>
   cum[idx] + t * (cum[Math.min(idx + 1, cum.length - 1)] - cum[idx]);

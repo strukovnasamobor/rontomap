@@ -1183,7 +1183,7 @@ textarea.rename-modal-input {
   max-height: 200px;
   margin: 4px 0 8px;
   touch-action: pan-y;
-  cursor: ew-resize;
+  cursor: crosshair;
   user-select: none;
 }
 
@@ -1219,6 +1219,43 @@ textarea.rename-modal-input {
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 1px 4px rgba(0, 0, 0, 0.4);
   cursor: grab;
   touch-action: none;
+}
+
+/* The elevation stretch's ends on the path: a round start and a square end,
+   orange with a white border, at the blue dot's level (added before it, so it
+   stays on top). */
+.elev-range-start,
+.elev-range-end {
+  z-index: 4;
+  width: 12px;
+  height: 12px;
+  background: #ff8800;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 1px 4px rgba(0, 0, 0, 0.4);
+  cursor: grab;
+  touch-action: none;
+}
+.elev-range-start {
+  border-radius: 50%;
+}
+.elev-range-end {
+  border-radius: 2px;
+}
+
+/* Back to the whole path after zooming the elevation chart into a stretch. */
+.elevation-reset {
+  display: block;
+  margin: -4px auto 8px;
+  padding: 4px 10px;
+  border: 1px solid #0091ff;
+  border-radius: 14px;
+  background: transparent;
+  color: #0091ff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.elevation-reset:hover {
+  background: rgba(0, 145, 255, 0.1);
 }
 
 .filter-modal-dark .keep-modal-danger {
