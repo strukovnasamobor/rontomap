@@ -682,7 +682,7 @@ function FilterModal({ isOpen, isDark, value, onCancel, onApply }) {
       role="checkbox"
     >
       <span className={`filter-modal-box filter-modal-box-${state}`} aria-hidden="true">
-        {state === "on" ? "✓" : state === "some" ? "–" : ""}
+        {state === "on" ? "✓" : state === "some" ? "-" : ""}
       </span>
       <span className="filter-modal-label">{label}</span>
     </button>
@@ -16867,7 +16867,7 @@ export default function Map() {
                         <span className="panel-list-name">Elevation</span>
                         <span className="panel-list-info">
                           {el
-                            ? `↑ ${formatElevation(el.ascent)} · ↓ ${formatElevation(el.descent)} · ${formatElevation(el.min)} – ${formatElevation(el.max)}`
+                            ? `↑ ${formatElevation(el.ascent)} · ↓ ${formatElevation(el.descent)} · ${formatElevation(el.min)} - ${formatElevation(el.max)}`
                             : "Calculating…"}
                         </span>
                       </div>
