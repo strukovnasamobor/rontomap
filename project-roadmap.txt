@@ -287,6 +287,12 @@ NAVIGATION & TRACING PATH
         - "Tracing is held where you left the path - rejoin there to carry on." once back ON the
           line but still short of the point it was left at. The state worth its own words: the
           other two announce themselves on the map, this one looks like everything is fine
+        - "Location is off - tracing is held until it is back on." and "Location permission was
+          taken away - tracing is held until it is given back." - the device said WHY the fixes
+          stopped, and both outrank the GPS line above: "signal lost" would be a worse answer than
+          the true one. Both come from error paths that used to be thrown away - the background
+          watcher's error argument, and the map control's own error event, which returned early
+          whenever the user was tracking, which is exactly when a trace runs
         - "Off the route - recalculating." for NAVIGATION off its route, where a recalculation is
           already on its way
         - GPS outranks the rest: with no fix there is no way to know whether the path was left, so
@@ -307,6 +313,35 @@ NAVIGATION & TRACING PATH
       the duration counts only the time spent tracing, paused time is not part of it
     - a cancelled tracing records nothing - not on the path and not on the sights it had already
       passed, which are taken back out
+    - RECORDS ARE MADE IN THE APP ONLY - the trace record and the visits to the sights it passed,
+      and a marker's or sight's own "Record visit" too. A record is a claim about where somebody
+      was, and it is kept only where that claim can be checked: a phone, whose fixes the system
+      flags when they are faked. A browser hands the page whatever position its dev tools are set
+      to, one menu away, so a record made there would prove nothing - and one that proves nothing
+      is worse than none, because it still looks like a record
+        - tracing itself still works in a browser: the path is followed, the walked part is drawn,
+          sights still turn blue as they are passed. Only the keeping is withheld, and the
+          completion message says so rather than congratulating: "Tracing completed - walks are
+          recorded in the app only."
+        - and it is said BEFORE the walk, not after it: pressing Trace path in a browser asks
+          "Tracing is not recorded here" with Continue and Cancel. Asked before anything is given
+          up, so Cancel leaves the panel exactly as it was
+        - "Record visit" in a browser keeps nothing either, and says so in place of its toast
+    - A MOCKED LOCATION ENDS THE TRACE. Android flags a fix that came from a fake-GPS app
+      (isFromMockProvider, which the background watcher already reports as `simulated`), and two
+      such fixes in a row end the walk the way Cancel does: the path goes back to normal, the
+      sight visits collected so far are dropped and nothing is recorded. An alert says why, since
+      a four-second toast is not where throwing a walk away should be explained
+        - TWO in a row, not one: a single flag can come from a fused provider, a car mount or a
+          paired watch, and ending on it would throw away real walks. Any clean fix resets the run
+        - only a TRACE is stopped - it is the trace that makes a claim. Navigating with a mocked
+          position harms nobody
+        - nothing is checked before starting: mock-app and developer-options checks are unreliable
+          on current Android and would refuse honest users. Only actual fixes count
+        - the check lives in the native watcher, so a browser has none - which is the other half of
+          why a browser keeps no records
+        - what it cannot see: a rooted phone faking fixes below the system level. Nothing in an app
+          can
     - a finished path recording leaves the same kind of record on the path it creates,
       for the walk that recorded it; paused time is not part of its duration either
 

@@ -54,7 +54,7 @@ import {
   documentOutline,
   ellipsisVerticalOutline,
 } from "ionicons/icons";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDoubleTap } from "use-double-tap";
 import { useSwipeable } from "react-swipeable";
 import mapboxgl from "mapbox-gl";
@@ -67,6 +67,8 @@ import {
   sliceLine,
   profileRange,
   summarize,
+  smoothProfile,
+  smoothPathD,
 } from "../services/elevation";
 import "mapbox-gl/dist/mapbox-gl.css";
 import MapboxGeocoder from "@mapbox/mapbox-gl-geocoder";
@@ -846,34 +848,60 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
   const [v0, v1] = range
     ? [Math.max(0, Math.min(range[0], range[1])), Math.min(dMax, Math.max(range[0], range[1]))]
     : [0, dMax];
-  const visible = profileRange(prof, v0, v1);
+  // Drawn from an evened-out profile (whole-metre heights make it jagged);
+  // the figures below the chart still come from the profile as measured.
+  const sprof = useMemo(() => smoothProfile(el.profile || []), [el.profile]);
+  const gradId = useId().replace(/:/g, "");
+  const visible = profileRange(sprof, v0, v1);
   const vMin = visible.reduce((m, [, h]) => Math.min(m, h), Infinity);
   const vMax = visible.reduce((m, [, h]) => Math.max(m, h), -Infinity);
-  // A little room above and below, and never a flat-line scale on flat ground.
-  const span = Math.max(10, vMax - vMin);
-  const hLo = vMin - span * 0.1;
-  const hHi = vMax + span * 0.1;
+  // A little room above and below; at least 50 m, so flat ground looks flat;
+  // and from sea level when the path is low.
+  const MIN_SPAN = 50;
+  let hLo = vMin - (vMax - vMin) * 0.1;
+  let hHi = vMax + (vMax - vMin) * 0.1;
+  if (hHi - hLo < MIN_SPAN) {
+    const mid = (hLo + hHi) / 2;
+    hLo = mid - MIN_SPAN / 2;
+    hHi = mid + MIN_SPAN / 2;
+  }
+  const fromZero = vMin >= 0 && vMin < 50;
+  if (fromZero) {
+    hLo = 0;
+    hHi = Math.max(hHi, MIN_SPAN);
+  } else if (vMin >= 0 && hLo < 0) {
+    hHi -= hLo;
+    hLo = 0;
+  }
   const x = (d) => padL + ((d - v0) / Math.max(1e-6, v1 - v0)) * plotW;
   const y = (h) => padT + (1 - (h - hLo) / (hHi - hLo)) * (H - padT - padB);
-  const ptsOf = (d0, d1) =>
-    profileRange(prof, d0, d1).map(([d, h]) => `${x(d).toFixed(1)},${y(h).toFixed(1)}`).join(" ");
-  const areaOf = (d0, d1, pts) =>
-    `${x(d0).toFixed(1)},${(H - padB).toFixed(1)} ${pts} ${x(d1).toFixed(1)},${(H - padB).toFixed(1)}`;
-  const linePts = ptsOf(v0, v1);
+  const lineOf = (d0, d1) => smoothPathD(profileRange(sprof, d0, d1).map(([d, h]) => [x(d), y(h)]));
+  const areaOf = (d0, d1) =>
+    `${lineOf(d0, d1)} L${x(d1).toFixed(1)},${(H - padB).toFixed(1)} L${x(d0).toFixed(1)},${(H - padB).toFixed(1)} Z`;
+  const lineD = lineOf(v0, v1);
+  // The fill under the line is the stronger the steeper the ground: a
+  // horizontal gradient with a stop at each point, by its grade.
+  const gradeStops = visible.map(([d], i) => {
+    const a = visible[Math.max(0, i - 1)];
+    const b = visible[Math.min(visible.length - 1, i + 1)];
+    const grade = b[0] > a[0] ? (Math.abs(b[1] - a[1]) / (b[0] - a[0])) * 100 : 0;
+    const t = Math.min(grade / 20, 1);
+    return { offset: Math.max(0, Math.min(1, (x(d) - padL) / plotW)), opacity: 0.08 + 0.42 * t };
+  });
   const grid = isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.12)";
   const text = isDark ? "#bbb" : "#666";
   // Elevation at a distance, interpolated between profile points.
   const hAt = (d) => {
-    if (prof.length === 0) return 0;
-    if (d <= prof[0][0]) return prof[0][1];
-    for (let i = 1; i < prof.length; i++) {
-      if (d <= prof[i][0]) {
-        const [d0, h0] = prof[i - 1];
-        const [d1, h1] = prof[i];
+    if (sprof.length === 0) return 0;
+    if (d <= sprof[0][0]) return sprof[0][1];
+    for (let i = 1; i < sprof.length; i++) {
+      if (d <= sprof[i][0]) {
+        const [d0, h0] = sprof[i - 1];
+        const [d1, h1] = sprof[i];
         return d1 === d0 ? h1 : h0 + ((d - d0) / (d1 - d0)) * (h1 - h0);
       }
     }
-    return prof[prof.length - 1][1];
+    return sprof[sprof.length - 1][1];
   };
   const toD = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -991,15 +1019,15 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
   const bLo = brush ? Math.min(brush[0], brush[1]) : null;
   const bHi = brush ? Math.max(brush[0], brush[1]) : null;
   const blue = brush && bHi > bLo ? [bLo, bHi] : range && !brush ? [v0, v1] : null;
-  const bluePts = blue ? ptsOf(blue[0], blue[1]) : "";
+  const blueD = blue ? lineOf(blue[0], blue[1]) : "";
   const orangeAreas = !blue
-    ? [areaOf(v0, v1, linePts)]
+    ? [areaOf(v0, v1)]
     : [
-        blue[0] > v0 ? areaOf(v0, blue[0], ptsOf(v0, blue[0])) : null,
-        blue[1] < v1 ? areaOf(blue[1], v1, ptsOf(blue[1], v1)) : null,
+        blue[0] > v0 ? areaOf(v0, blue[0]) : null,
+        blue[1] < v1 ? areaOf(blue[1], v1) : null,
       ].filter(Boolean);
   const stats = !range ? el : (() => {
-    const s = summarize(visible, 3);
+    const s = summarize(profileRange(prof, v0, v1), 3);
     return s
       ? { ascent: Math.round(s.ascent), descent: Math.round(s.descent), min: Math.round(s.min), max: Math.round(s.max) }
       : el;
@@ -1018,6 +1046,18 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         onPointerCancel={onCancel}
         onClick={(e) => e.stopPropagation()}
       >
+        <defs>
+          {[["o", "#ff8800"], ["b", "#0091ff"]].map(([k, color]) => (
+            <linearGradient key={k} id={`${gradId}${k}`} gradientUnits="userSpaceOnUse" x1={padL} x2={W - padR} y1="0" y2="0">
+              {gradeStops.map((s, i) => (
+                <stop key={i} offset={s.offset} stopColor={color} stopOpacity={s.opacity} />
+              ))}
+            </linearGradient>
+          ))}
+        </defs>
+        {fromZero && vMin > 5 && (
+          <text x={padL - 4} y={H - padB + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(0)}</text>
+        )}
         {[vMax, vMin].map((h, i) => (
           <g key={i}>
             <line x1={padL} x2={W - padR} y1={y(h)} y2={y(h)} stroke={grid} strokeWidth="1" />
@@ -1025,10 +1065,10 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
           </g>
         ))}
         <line x1={padL} x2={W - padR} y1={H - padB} y2={H - padB} stroke={grid} strokeWidth="1" />
-        {orangeAreas.map((pts, i) => <polygon key={i} points={pts} fill="rgba(255, 136, 0, 0.15)" />)}
-        <polyline points={linePts} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
-        {bluePts && <polygon points={areaOf(blue[0], blue[1], bluePts)} fill="rgba(0, 145, 255, 0.18)" />}
-        {bluePts && <polyline points={bluePts} fill="none" stroke="#0091ff" strokeWidth="2.5" strokeLinejoin="round" />}
+        {orangeAreas.map((d, i) => <path key={i} d={d} fill={`url(#${gradId}o)`} />)}
+        <path d={lineD} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
+        {blueD && <path d={areaOf(blue[0], blue[1])} fill={`url(#${gradId}b)`} />}
+        {blueD && <path d={blueD} fill="none" stroke="#0091ff" strokeWidth="2.5" strokeLinejoin="round" />}
         <text x={padL} y={H - 6} fontSize="10" fill={text}>{v0 > 0.5 ? formatDistance(v0) : "0"}</text>
         <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(v1)}</text>
         {cd != null && (
@@ -1614,6 +1654,9 @@ export default function Map() {
   // start button's label changes, from Start to Resume.
   const [isNavigationPaused, setIsNavigationPaused] = useState(false);
   const completeTracingRef = useRef(null);
+  // endNavigation is defined far below, and noteMockedFix (far above) has to
+  // reach it - the same ref hop commitPendingImport makes.
+  const endNavigationRef = useRef(null);
   // The record a just-completed trace left, to be shown expanded and selected
   // once the path's details open (read by the [selectedFeature] effect).
   const revealTraceRecordRef = useRef(null);
@@ -1651,6 +1694,18 @@ export default function Map() {
   const [routeDistance, setNavRouteDistance] = useState(null);
   const [routeDuration, setNavRouteDuration] = useState(null);
   const [cancelNavigationAlert, setCancelNavigationAlert] = useState(false);
+  // A trace stopped because the fixes were faked. An alert, not a toast: this
+  // throws a walk away, and four seconds at the bottom of the screen is not
+  // where that should be explained.
+  const [mockedTraceAlert, setMockedTraceAlert] = useState(false);
+  // Tracing in a browser: allowed, but it records nothing, and that is said
+  // before the walk rather than after it. Holds { run } - the trace to start
+  // if the user says Continue.
+  const [traceWebAlert, setTraceWebAlert] = useState(null);
+  // One overlay cannot open another while it is still dismissing, so the
+  // choice waits here and runs from onDidDismiss - the discipline every other
+  // alert in this file follows.
+  const pendingTraceRef = useRef(null);
   const cancelNavigationAlertRef = useRef(false);
   const passedPathSourceId = useRef(null);
   const passedPathLayerId = useRef(null);
@@ -1674,8 +1729,17 @@ export default function Map() {
   // Mirrored for the geolocation watcher, which reads it from a closure that
   // outlives any one render - the same reason isTracingPathRef exists.
   const gpsLostRef = useRef(false);
+  // null, "noperm" or "locoff": what the DEVICE said about why fixes stopped,
+  // as opposed to them merely not arriving. Set from the two error paths and
+  // cleared by the first good fix.
+  const locBlockedRef = useRef(null);
+  // Fixes the system flagged as mocked, in a row. One is a quirk - a fused
+  // provider, a car mount, a paired watch - two is somebody faking a walk.
+  const mockedFixRunRef = useRef(0);
 
   // What is WRONG right now, while a route or a trace is being followed:
+  //   "noperm"   - the location permission has been taken away
+  //   "locoff"   - location is switched off on the device
   //   "gps"      - no usable fix
   //   "offpath"  - tracing, and the user has left the line
   //   "rejoin"   - tracing, back ON the line but still short of the point they
@@ -1688,8 +1752,11 @@ export default function Map() {
   const trackStatusRef = useRef(null);
   // GPS outranks the rest: without a fix there is no way to know whether the
   // path was left at all, so saying anything about it would be a guess.
+  // What stopped the fixes outranks the fact that they stopped: "signal lost"
+  // is a worse answer than "you turned it off" whenever the device said which.
   const nextTrackStatus = () => {
     if (!isNavigationTrackingRef.current) return null;
+    if (locBlockedRef.current) return locBlockedRef.current;
     if (gpsLostRef.current) return "gps";
     if (isTracingPathRef.current) {
       if (!traceLostPointRef.current) return null;
@@ -1703,10 +1770,49 @@ export default function Map() {
     trackStatusRef.current = next;
     setTrackStatus(next);
   };
+  // The device said why the fixes stopped. Holding needs no code of its own:
+  // with no usable fix the split never advances, so nothing is credited for as
+  // long as this stands - this only makes it visible and correctly named.
+  const noteLocationBlocked = (kind) => {
+    if (locBlockedRef.current === kind) return;
+    locBlockedRef.current = kind;
+    syncTrackStatus();
+  };
+
+  // A fix the system flagged as mocked. Two in a row end the trace: one can be
+  // a quirk of a fused provider, two at the watcher's rate is a fake-GPS app,
+  // and ending on the first would throw away real walks.
+  // Only a TRACE is stopped - it is the trace that makes a claim about where
+  // somebody was. Navigating with a mocked position harms nobody.
+  const noteMockedFix = () => {
+    if (!isTracingPathRef.current) return;
+    mockedFixRunRef.current += 1;
+    if (mockedFixRunRef.current < 2) return;
+    mockedFixRunRef.current = 0;
+    // The cancel path, not a new one: it puts the path back, drops the sight
+    // visits the walk had collected and writes no record.
+    endNavigationRef.current?.();
+    setMockedTraceAlert(true);
+  };
+
+  // A mocked fix cannot be produced in a browser or on a phone without a
+  // fake-GPS app, so the check gets a way in while developing. Vite replaces
+  // import.meta.env.DEV with false for a build and drops the branch, so this
+  // reaches no user - the build is grepped for the name to prove it.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return undefined;
+    window.__rontoTestMockedFix = noteMockedFix;
+    return () => { delete window.__rontoTestMockedFix; };
+  }, []);
+
   const trackStatusToast = (status) => {
     const text = status === "gps"
       ? `GPS signal lost - ${isTracingPathRef.current ? "tracing" : "navigation"} continues when it is back.`
-      : status === "offpath"
+      : status === "noperm"
+        ? "Location permission was taken away - tracing is held until it is given back."
+        : status === "locoff"
+          ? "Location is off - tracing is held until it is back on."
+          : status === "offpath"
         ? "Off the path - tracing is held where you left it."
         : status === "rejoin"
           ? "Tracing is held where you left the path - rejoin there to carry on."
@@ -4662,6 +4768,13 @@ export default function Map() {
         const goodFix = !Number.isFinite(acc) || acc <= TRACE_MAX_ACCURACY_M;
         let gapMs = 0;
         if (goodFix) {
+          // A usable fix is the end of whatever was blocking them, whichever of
+          // the two it was - and it arrives here, through the WebView, as often
+          // as through the native watcher.
+          if (locBlockedRef.current) {
+            locBlockedRef.current = null;
+            syncTrackStatus();
+          }
           if (gapStartedAtRef.current != null) {
             gapMs = Date.now() - lastGoodFixAtRef.current;
             gapStartedAtRef.current = null;
@@ -4804,13 +4917,18 @@ export default function Map() {
                   // here - completeTracing explains why it must wait for the
                   // teardown - so the record lives in memory, claimed on
                   // completion and dropped if the trace is cancelled.
-                  if (!m._traces) m._traces = [];
-                  // Called straight, not through a ref: this handler lives in
-                  // an effect, so by the time a sight is passed the component
-                  // body has long since defined makeVisitRecord.
-                  const sightRec = makeVisitRecord(Date.now());
-                  m._traces.push(sightRec);
-                  traceSightRecordsRef.current.push({ sight: m, recId: sightRec.id });
+                  // Shown as passed either way - that is the walk being
+                  // drawn, not a claim - but recorded only where a record can
+                  // be checked, the same rule completeTracing follows.
+                  if (canRecordWalks()) {
+                    if (!m._traces) m._traces = [];
+                    // Called straight, not through a ref: this handler lives in
+                    // an effect, so by the time a sight is passed the component
+                    // body has long since defined makeVisitRecord.
+                    const sightRec = makeVisitRecord(Date.now());
+                    m._traces.push(sightRec);
+                    traceSightRecordsRef.current.push({ sight: m, recId: sightRec.id });
+                  }
                   const el = m.getElement();
                   const svg = el.querySelector("svg");
                   if (svg) {
@@ -4896,6 +5014,16 @@ export default function Map() {
     geolocateRef.current.on("error", (err) => {
       console.log("Event > geolocate > error:", err?.code, err?.message);
       const ctrl = locationControlRef.current;
+      // While a route or a trace is being followed this is the ONLY notice the
+      // app gets that the fixes have been cut off rather than merely delayed,
+      // and the early return below used to swallow it - tracking is exactly
+      // when the user is tracking. The standing status line says which it is;
+      // the icon and the toast below stay for the idle case, where there is no
+      // status line to carry it.
+      if (isNavigationTrackingRef.current) {
+        noteLocationBlocked(err?.code === 1 ? "noperm" : "locoff");
+        return;
+      }
       if (!ctrl || ctrl.isTrackingLocation() || ctrl.isTrackingBearing()) return;
       ctrl.showTrackingLocationIcon();
       if (err?.code === 1) {
@@ -10359,13 +10487,33 @@ export default function Map() {
   const handleFeatureTrace = (pathArg) => {
     const path = pathArg ?? (selectedFeature?.type === "path" ? selectedFeature.path : null);
     if (!path || path.vertices.length < 2) return;
-    // The trace takes over the map, so the panel goes — same as entering path
-    // editing.
-    setSelectedFeature(null);
-    setOpenFeaturesList(false);
-    // A trace keeps the path's own snapping — a free-drawn path is traced free.
-    confirmTracePath(path.roadSnap ?? null, path);
+    const go = () => {
+      // The trace takes over the map, so the panel goes — same as entering path
+      // editing.
+      setSelectedFeature(null);
+      setOpenFeaturesList(false);
+      // A trace keeps the path's own snapping — a free-drawn path is traced free.
+      confirmTracePath(path.roadSnap ?? null, path);
+    };
+    // Asked BEFORE anything is given up: a browser records nothing, and
+    // somebody who then says Cancel must be left exactly where they were,
+    // panel and all, rather than on a bare map.
+    if (!canRecordWalks()) {
+      setTraceWebAlert({ run: go });
+      return;
+    }
+    go();
   };
+
+  // A RECORD is a claim about where its owner was, so it is only made where
+  // that claim can be checked: the app, on a phone whose fixes the system
+  // flags when they are mocked (see the watcher's `simulated` test). A browser
+  // hands the page whatever position its dev tools are set to, one menu away,
+  // so a record made there would prove nothing - and a record that proves
+  // nothing is worse than none, because it still looks like one.
+  // Tracing itself still works in a browser; only the recording is withheld,
+  // and the user is told before starting (see traceWebAlert).
+  const canRecordWalks = () => Capacitor.isNativePlatform();
 
   // One visit: the same shape a trace leaves, minus the span. A trace covers a
   // stretch of time, a visit is a moment, so finishedAt and durationMs are
@@ -10393,6 +10541,12 @@ export default function Map() {
   const recordVisit = (target) => {
     if (!target) return;
     const noun = target._sightPath ? "sight" : "marker";
+    // Said before the position is even looked at: being in the right place is
+    // not the question in a browser, since nothing would be kept either way.
+    if (!canRecordWalks()) {
+      showToast(`Visits are recorded in the app. Nothing is kept for a ${noun} here.`, 3000);
+      return;
+    }
     const ctrl = locationControlRef.current;
     if (!ctrl || ctrl._lastPostionLat == null || ctrl._lastPostionLong == null) {
       showToast("Enable location to record a visit.", 3000);
@@ -11942,7 +12096,27 @@ export default function Map() {
         distanceFilter: BG_WATCHER_DISTANCE_FILTER,
       },
       (location, error) => {
-        if (error || !location) return;
+        // The error was dropped here, which is why switching location off
+        // mid-trace produced nothing at all on screen.
+        if (error) {
+          noteLocationBlocked(/denied|authoriz|permission/i.test(error?.code || error?.message || "")
+            ? "noperm"
+            : "locoff");
+          return;
+        }
+        if (!location) return;
+        // The one place a mocked fix can be seen: this callback runs for every
+        // native fix, whether or not feedNavigationFix decides to inject it,
+        // and `simulated` is isFromMockProvider() straight from the plugin.
+        if (location.simulated) {
+          noteMockedFix();
+          return;
+        }
+        mockedFixRunRef.current = 0;
+        if (locBlockedRef.current) {
+          locBlockedRef.current = null;
+          syncTrackStatus();
+        }
         onRecordingFix(location);
         if (isNavigationTrackingRef.current) feedNavigationFix(location);
       },
@@ -12654,7 +12828,12 @@ export default function Map() {
     if (!path || path.vertices.length < 2) return;
     if (!isUserNearTraceAnchor(path)) return;
     // A trace keeps the path's own snapping — a free-drawn path is traced free.
-    confirmTracePath(path.roadSnap ?? null, path);
+    const go = () => confirmTracePath(path.roadSnap ?? null, path);
+    if (!canRecordWalks()) {
+      setTraceWebAlert({ run: go });
+      return;
+    }
+    go();
   };
 
   const confirmTracePath = async (mode, path) => {
@@ -13126,6 +13305,8 @@ export default function Map() {
   // cancelling and by a trace that reached its end point.
   const endNavigation = () => {
     if (offPathTimerRef.current) { clearTimeout(offPathTimerRef.current); offPathTimerRef.current = null; }
+    locBlockedRef.current = null;
+    mockedFixRunRef.current = 0;
     // A cancelled tracing records nothing - the rule the path's own record has
     // always followed. Anything still listed here belongs to a trace that did
     // not finish, because completeTracing claims its records before calling us.
@@ -13245,12 +13426,16 @@ export default function Map() {
   // Reaching the end point finishes a trace on its own: the path goes back to
   // being an ordinary path and the user is told it is done. The toast is set
   // after the teardown, which clears any standing message.
+  // noteMockedFix is defined far above and has to reach this - assigned here,
+  // below the declaration, so the component body never reads it too early.
+  endNavigationRef.current = endNavigation;
+
   const completeTracing = () => {
     // Read the path and the clock before the teardown, which clears both.
     const path = activePathRef.current;
     const startedAt = traceStartTimeRef.current;
     let recId = null;
-    if (path && startedAt != null) {
+    if (path && startedAt != null && canRecordWalks()) {
       const finishedAt = Date.now();
       const paused =
         tracePauseAccumulatedRef.current +
@@ -13281,6 +13466,8 @@ export default function Map() {
     // Show what was just recorded: the path's details, its tracing data
     // expanded and the new record selected.
     if (path) {
+      // Nothing to reveal when nothing was written; the details panel still
+      // opens, showing the path and whatever history it already had.
       revealTraceRecordRef.current = recId;
       setOpenFeaturesList(false);
       setSheetLevel(preferredSheetLevel.current);
@@ -13297,7 +13484,14 @@ export default function Map() {
       map.once("moveend", frame);
       map.easeTo({ pitch: 0, duration: 500 });
     }, wasTrackingBearing ? 1100 : 0);
-    showToast("Tracing completed.", 3000);
+    // Not a congratulation it cannot back up: in a browser the walk happened
+    // and nothing was kept, and the message says which.
+    showToast(
+      canRecordWalks()
+        ? "Tracing completed."
+        : "Tracing completed - walks are recorded in the app only.",
+      canRecordWalks() ? 3000 : 4000,
+    );
   };
   // Reached from the geolocate handler, which is wired up once at map setup.
   completeTracingRef.current = completeTracing;
@@ -14975,6 +15169,38 @@ export default function Map() {
       {/* One question, no keep/delete choice: ticking a folder in selection
           mode ticks everything under it, so the ticks have already answered
           it. The message names the whole damage, sub-folders included. */}
+      {/* Nothing to decide - the trace is already over by the time this opens.
+          It is here to say why, since the alternative is a path that simply
+          stops tracing with no explanation. */}
+      <IonAlert
+        isOpen={mockedTraceAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => setMockedTraceAlert(false)}
+        header="Tracing stopped"
+        message={"The location coming from this phone is being faked, so the walk cannot be recorded. Turn off the app that is setting a mock location and start the trace again."}
+        buttons={[{ text: "Close", role: "cancel" }]}
+      />
+      {/* Continue starts the trace from onDidDismiss: the start shows toasts
+          of its own, and they must not land while this is still closing. */}
+      <IonAlert
+        isOpen={!!traceWebAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => {
+          setTraceWebAlert(null);
+          const run = pendingTraceRef.current;
+          pendingTraceRef.current = null;
+          run?.();
+        }}
+        header="Tracing is not recorded here"
+        message={"A walk is recorded in the RontoMap app only, where the phone's own location can be checked. You can trace the path here to follow it, but nothing will be saved - no trace record, and no visits to the sights along it. Continue?"}
+        buttons={[
+          {
+            text: "Continue",
+            handler: () => { pendingTraceRef.current = traceWebAlert?.run ?? null; },
+          },
+          { text: "Cancel", role: "cancel" },
+        ]}
+      />
       <IonAlert
         isOpen={!!deleteSelectionAlert}
         cssClass={alertClass()}

@@ -237,6 +237,65 @@ export const profileRange = (profile, d0, d1) => {
   return out;
 };
 
+// The profile with its heights evened out over windowM metres (a triangular
+// weighted average), for drawing: whole-metre heights otherwise make the line
+// jagged. The first and last points are kept as they are.
+export const smoothProfile = (profile, windowM = 60) => {
+  if (!profile || profile.length < 3) return profile || [];
+  const half = windowM / 2;
+  const out = [profile[0]];
+  let lo = 0;
+  for (let i = 1; i < profile.length - 1; i++) {
+    const d = profile[i][0];
+    while (profile[lo][0] < d - half) lo++;
+    let sw = 0;
+    let sh = 0;
+    for (let j = lo; j < profile.length && profile[j][0] <= d + half; j++) {
+      const w = 1 - Math.abs(profile[j][0] - d) / (half + 1e-6);
+      sw += w;
+      sh += w * profile[j][1];
+    }
+    out.push([d, sw > 0 ? sh / sw : profile[i][1]]);
+  }
+  out.push(profile[profile.length - 1]);
+  return out;
+};
+
+// An SVG path through [[x, y], ...] screen points: monotone cubic curves
+// (Fritsch–Carlson), smooth but never overshooting between the points.
+export const smoothPathD = (pts) => {
+  const n = pts.length;
+  if (n === 0) return "";
+  const f = (v) => v.toFixed(1);
+  if (n < 3) return pts.map(([px, py], i) => `${i ? "L" : "M"}${f(px)},${f(py)}`).join(" ");
+  const dx = [];
+  const m = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx.push(pts[i + 1][0] - pts[i][0]);
+    m.push(dx[i] > 0 ? (pts[i + 1][1] - pts[i][1]) / dx[i] : 0);
+  }
+  const t = [m[0]];
+  for (let i = 1; i < n - 1; i++) t.push(m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2);
+  t.push(m[n - 2]);
+  for (let i = 0; i < n - 1; i++) {
+    if (m[i] === 0) { t[i] = 0; t[i + 1] = 0; continue; }
+    const a = t[i] / m[i];
+    const b = t[i + 1] / m[i];
+    const s = a * a + b * b;
+    if (s > 9) {
+      const k = 3 / Math.sqrt(s);
+      t[i] = k * a * m[i];
+      t[i + 1] = k * b * m[i];
+    }
+  }
+  let d = `M${f(pts[0][0])},${f(pts[0][1])}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    d += ` C${f(pts[i][0] + h)},${f(pts[i][1] + h * t[i])} ${f(pts[i + 1][0] - h)},${f(pts[i + 1][1] - h * t[i + 1])} ${f(pts[i + 1][0])},${f(pts[i + 1][1])}`;
+  }
+  return d;
+};
+
 // Distance along the line of a point on segment idx at fraction t.
 export const distanceAtSegment = (line, cum, idx, t) =>
   cum[idx] + t * (cum[Math.min(idx + 1, cum.length - 1)] - cum[idx]);
