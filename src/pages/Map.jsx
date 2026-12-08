@@ -39,6 +39,7 @@ import {
   createOutline,
   pencilOutline,
   walkOutline,
+  trendingUpOutline,
   bicycleOutline,
   carOutline,
   gitMergeOutline,
@@ -1702,6 +1703,13 @@ export default function Map() {
   // before the walk rather than after it. Holds { run } - the trace to start
   // if the user says Continue.
   const [traceWebAlert, setTraceWebAlert] = useState(null);
+  // Asked before every trace: on foot, by bike or by car. Holds { path, run } -
+  // run(mode) is what Start continues with. The chosen mode waits in the ref
+  // until the alert has dismissed, like traceWebAlert's run.
+  const [traceModeAlert, setTraceModeAlert] = useState(null);
+  const traceModeChoiceRef = useRef(null);
+  // One tracing record about to be deleted, pending confirm: { target, rec }.
+  const [deleteTraceAlert, setDeleteTraceAlert] = useState(null);
   // One overlay cannot open another while it is still dismissing, so the
   // choice waits here and runs from onDidDismiss - the discipline every other
   // alert in this file follows.
@@ -10487,22 +10495,29 @@ export default function Map() {
   const handleFeatureTrace = (pathArg) => {
     const path = pathArg ?? (selectedFeature?.type === "path" ? selectedFeature.path : null);
     if (!path || path.vertices.length < 2) return;
-    const go = () => {
+    const go = (mode) => {
       // The trace takes over the map, so the panel goes — same as entering path
       // editing.
       setSelectedFeature(null);
       setOpenFeaturesList(false);
-      // A trace keeps the path's own snapping — a free-drawn path is traced free.
-      confirmTracePath(path.roadSnap ?? null, path);
+      // Traced in the mode just chosen. The path is snapped to it for the
+      // trace only: the pre-trace snapshot puts it back afterwards.
+      confirmTracePath(mode, path);
     };
-    // Asked BEFORE anything is given up: a browser records nothing, and
-    // somebody who then says Cancel must be left exactly where they were,
-    // panel and all, rather than on a bare map.
-    if (!canRecordWalks()) {
-      setTraceWebAlert({ run: go });
-      return;
-    }
-    go();
+    // Both questions come BEFORE anything is given up: somebody who says
+    // Cancel to either must be left exactly where they were, panel and all,
+    // rather than on a bare map. First how to travel, then - in a browser,
+    // which records nothing - whether to go on anyway.
+    setTraceModeAlert({
+      path,
+      run: (mode) => {
+        if (!canRecordWalks()) {
+          setTraceWebAlert({ run: () => go(mode) });
+          return;
+        }
+        go(mode);
+      },
+    });
   };
 
   // A RECORD is a claim about where its owner was, so it is only made where
@@ -13448,6 +13463,9 @@ export default function Map() {
         startedAt,
         finishedAt,
         durationMs: Math.max(0, finishedAt - startedAt - paused),
+        // How it was travelled: the trace's own snapping, read before the
+        // teardown puts the path's back.
+        ...(path.roadSnap ? { mode: path.roadSnap } : {}),
       });
     }
     // Claimed BEFORE the teardown: endNavigation drops whatever is still
@@ -15179,6 +15197,60 @@ export default function Map() {
         header="Tracing stopped"
         message={"The location coming from this phone is being faked, so the walk cannot be recorded. Turn off the app that is setting a mock location and start the trace again."}
         buttons={[{ text: "Close", role: "cancel" }]}
+      />
+      {/* How to travel, asked before every trace. The path's own snapping is
+          preselected; a free path has none, and Start waits for a choice. What
+          follows runs from onDidDismiss, so no two alerts are up at once. */}
+      <IonAlert
+        isOpen={!!traceModeAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => {
+          const run = traceModeAlert?.run;
+          const mode = traceModeChoiceRef.current;
+          traceModeChoiceRef.current = null;
+          setTraceModeAlert(null);
+          if (mode) run?.(mode);
+        }}
+        header="Trace path"
+        inputs={["foot", "bike", "car"].map((mode) => ({
+          type: "radio",
+          label: mode === "foot" ? "Foot" : mode === "bike" ? "Bike" : "Car",
+          value: mode,
+          checked: traceModeAlert?.path?.roadSnap === mode,
+        }))}
+        buttons={[
+          {
+            text: "Start",
+            handler: (mode) => {
+              if (!mode) return false;
+              traceModeChoiceRef.current = mode;
+              return true;
+            },
+          },
+          { text: "Cancel", role: "cancel" },
+        ]}
+      />
+      <IonAlert
+        isOpen={!!deleteTraceAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => setDeleteTraceAlert(null)}
+        header="Delete tracing record"
+        message={(() => {
+          const rec = deleteTraceAlert?.rec;
+          const name = rec ? rec.name || formatDateYMD(new Date(rec.startedAt)) : "";
+          return `Are you sure you want to delete "${name}"?`;
+        })()}
+        buttons={[
+          {
+            text: "Delete",
+            role: "destructive",
+            handler: () => {
+              const a = deleteTraceAlert;
+              if (a) deleteTraceRecord(a.target, a.rec.id);
+            },
+          },
+          { text: "Close", role: "cancel" },
+        ]}
       />
       {/* Continue starts the trace from onDidDismiss: the start shows toasts
           of its own, and they must not land while this is still closing. */}
@@ -17071,56 +17143,6 @@ export default function Map() {
               );
             })()}
             <div className="panel-details">
-              {/* The path's elevation, folded like the sights: the gain is in
-                  the header already, the profile a click away. While it is
-                  open, a blue dot on the map and a blue line on the chart mark
-                  the same place, and dragging either moves the other. */}
-              {selectedFeature.type === "path" && (selectedFeature.path._elevation || elevPending.has(selectedFeature.path)) && (() => {
-                const el = selectedFeature.path._elevation;
-                return (
-                  <>
-                    <div
-                      className="panel-list-item panel-detail-group"
-                      onPointerDown={noteRowPointer}
-                      onClick={() => { if (el) setElevationOpen((open) => !open); }}
-                      onContextMenu={(e) => e.preventDefault()}
-                    >
-                      <IonIcon
-                        icon={elevationOpen && el ? chevronUpOutline : chevronDownOutline}
-                        className="panel-list-icon"
-                      />
-                      <div className="panel-list-text">
-                        <span className="panel-list-name">Elevation</span>
-                        <span className="panel-list-info">
-                          {el
-                            ? `↑ ${formatElevation(el.ascent)} · ↓ ${formatElevation(el.descent)} · ${formatElevation(el.min)} - ${formatElevation(el.max)}`
-                            : "Calculating…"}
-                        </span>
-                      </div>
-                    </div>
-                    {elevationOpen && el && (
-                      <div className="panel-detail-elevation" style={{ paddingLeft: 28 }}>
-                        <ElevationProfile
-                          elevation={el}
-                          isDark={idMapStyle === "rontomap_streets_dark"}
-                          formatDistance={formatDistance}
-                          formatElevation={formatElevation}
-                          cursorD={elevCursorD}
-                          onCursor={setElevCursorD}
-                          range={elevRange}
-                          onRange={(r) => {
-                            setElevRange(r);
-                            // A blue line left outside the zoomed stretch
-                            // would not show on the chart: it starts it.
-                            if (r && (elevCursorD == null || elevCursorD < r[0] || elevCursorD > r[1])) setElevCursorD(r[0]);
-                          }}
-                          onSelecting={setElevBrush}
-                        />
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
               {/* A path's sights and its tracing records each fold behind one row:
                   the panel opens showing what the path is, with its contents a
                   click away. The tracing group sits above the description. */}
@@ -17137,8 +17159,8 @@ export default function Map() {
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
-                      icon={sightsOpen ? chevronUpOutline : chevronDownOutline}
-                      className="panel-list-icon"
+                      icon={sightsOpen ? chevronUpOutline : pinOutline}
+                      className={`panel-list-icon${sightsOpen ? "" : " panel-list-icon-sight"}`}
                     />
                     <div className="panel-list-text">
                       <span className="panel-list-name">Sights</span>
@@ -17244,6 +17266,58 @@ export default function Map() {
                     </div>
                   );
                 })}
+              {/* The path's elevation, folded like the sights: the gain is in
+                  the header already, the profile a click away. While it is
+                  open, a blue dot on the map and a blue line on the chart mark
+                  the same place, and dragging either moves the other. */}
+              {selectedFeature.type === "path" && (selectedFeature.path._elevation || elevPending.has(selectedFeature.path)) && (() => {
+                const el = selectedFeature.path._elevation;
+                return (
+                  <>
+                    <div
+                      className="panel-list-item panel-detail-group"
+                      onPointerDown={noteRowPointer}
+                      onClick={() => { if (el) setElevationOpen((open) => !open); }}
+                      onContextMenu={(e) => e.preventDefault()}
+                    >
+                      {/* Folded, the row shows what it holds; open, the up
+                          arrow that folds it again. */}
+                      <IonIcon
+                        icon={elevationOpen && el ? chevronUpOutline : trendingUpOutline}
+                        className="panel-list-icon"
+                      />
+                      <div className="panel-list-text">
+                        <span className="panel-list-name">Elevation</span>
+                        <span className="panel-list-info">
+                          {el
+                            ? `↑ ${formatElevation(el.ascent)} · ↓ ${formatElevation(el.descent)} · ${formatElevation(el.min)} - ${formatElevation(el.max)}`
+                            : "Calculating…"}
+                        </span>
+                      </div>
+                    </div>
+                    {elevationOpen && el && (
+                      <div className="panel-detail-elevation" style={{ paddingLeft: 28 }}>
+                        <ElevationProfile
+                          elevation={el}
+                          isDark={idMapStyle === "rontomap_streets_dark"}
+                          formatDistance={formatDistance}
+                          formatElevation={formatElevation}
+                          cursorD={elevCursorD}
+                          onCursor={setElevCursorD}
+                          range={elevRange}
+                          onRange={(r) => {
+                            setElevRange(r);
+                            // A blue line left outside the zoomed stretch
+                            // would not show on the chart: it starts it.
+                            if (r && (elevCursorD == null || elevCursorD < r[0] || elevCursorD > r[1])) setElevCursorD(r[0]);
+                          }}
+                          onSelecting={setElevBrush}
+                        />
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {(selectedTarget?._traces || []).length > 0 && (() => {
                 // Markers and sights keep records too now, so this follows
                 // selectedTarget - "the path or the marker" - rather than
@@ -17258,7 +17332,7 @@ export default function Map() {
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
-                      icon={tracesOpen ? chevronUpOutline : chevronDownOutline}
+                      icon={tracesOpen ? chevronUpOutline : ribbonOutline}
                       className="panel-list-icon"
                     />
                     <div className="panel-list-text">
@@ -17290,7 +17364,15 @@ export default function Map() {
                   // finishedAt or durationMs, so it shows its time alone where
                   // a trace shows a range and how long it took.
                   const isSpan = rec.finishedAt != null;
+                  // How a path's record was travelled: its own mode, or for
+                  // one made before modes were kept, the path's. Leads the
+                  // line, as the mode leads a path row's. A marker's or
+                  // sight's visit has none.
+                  const recMode = selectedFeature.type === "path"
+                    ? rec.mode ?? selectedTarget?.roadSnap
+                    : null;
                   const info = [
+                    recMode === "foot" ? "Foot" : recMode === "bike" ? "Bike" : recMode === "car" ? "Car" : null,
                     // Repeated below only once renamed: otherwise the date
                     // would show on both lines.
                     name === dateName ? null : dateName,
@@ -17310,7 +17392,16 @@ export default function Map() {
                       {...detailRowHover(rec.id)}
                       onContextMenu={(e) => e.preventDefault()}
                     >
-                      <IonIcon icon={ribbonOutline} className="panel-list-icon" />
+                      {/* A path's record shows how it was travelled - its own
+                          mode, or for one made before modes were kept, the
+                          path's. A marker's or sight's visit keeps the ribbon. */}
+                      <IonIcon
+                        icon={recMode === "foot" ? walkOutline
+                          : recMode === "bike" ? bicycleOutline
+                          : recMode === "car" ? carOutline
+                          : ribbonOutline}
+                        className="panel-list-icon"
+                      />
                       <div className="panel-list-text">
                         <span className="panel-list-name">{name}</span>
                         <span className="panel-list-info">{info}</span>
@@ -17329,7 +17420,7 @@ export default function Map() {
                           </ActionIconButton>
                           <ActionIconButton
                             label="Delete tracing record"
-                            onClick={(e) => { e.stopPropagation(); deleteTraceRecord(selectedTarget, rec.id); }}
+                            onClick={(e) => { e.stopPropagation(); setDeleteTraceAlert({ target: selectedTarget, rec }); }}
                           >
                             <IonIcon icon={trashOutline} />
                           </ActionIconButton>
