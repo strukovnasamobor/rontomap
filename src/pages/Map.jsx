@@ -39,7 +39,6 @@ import {
   createOutline,
   pencilOutline,
   walkOutline,
-  trendingUpOutline,
   bicycleOutline,
   carOutline,
   gitMergeOutline,
@@ -47,6 +46,7 @@ import {
   eyeOffOutline,
   folderOpenOutline,
   duplicateOutline,
+  ribbon,
   ribbonOutline,
   saveOutline,
   checkboxOutline,
@@ -835,7 +835,7 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
 // while the drag lasts), and letting go zooms the chart into it (onRange).
 // range is that stretch ([from, to] metres, or null for the whole path), and
 // Reset goes back to the whole path.
-function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor, range, onRange, onSelecting }) {
+function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor, range, onRange, onSelecting, forced, sights }) {
   const prof = el.profile || [];
   const W = 320;
   const H = 160;
@@ -1027,6 +1027,16 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         blue[0] > v0 ? areaOf(v0, blue[0]) : null,
         blue[1] < v1 ? areaOf(blue[1], v1) : null,
       ].filter(Boolean);
+  // Forced stretches (purple on the map) are purple here too, within the
+  // window and outside the blue stretch, which stays all blue.
+  const purpleDs = [];
+  for (const [f0, f1] of forced || []) {
+    const a = Math.max(v0, f0);
+    const b = Math.min(v1, f1);
+    if (b - a < 0.5) continue;
+    const parts = blue ? [[a, Math.min(b, blue[0])], [Math.max(a, blue[1]), b]] : [[a, b]];
+    for (const [p0, p1] of parts) if (p1 - p0 >= 0.5) purpleDs.push(lineOf(p0, p1));
+  }
   const stats = !range ? el : (() => {
     const s = summarize(profileRange(prof, v0, v1), 3);
     return s
@@ -1056,20 +1066,50 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
             </linearGradient>
           ))}
         </defs>
-        {fromZero && vMin > 5 && (
+        {/* Labels too close to each other would print over one another:
+            the lowest one gives way to the highest, the 0 to the lowest. */}
+        {fromZero && y(0) - y(vMin) >= 12 && (
           <text x={padL - 4} y={H - padB + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(0)}</text>
         )}
         {[vMax, vMin].map((h, i) => (
           <g key={i}>
             <line x1={padL} x2={W - padR} y1={y(h)} y2={y(h)} stroke={grid} strokeWidth="1" />
-            <text x={padL - 4} y={y(h) + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(h)}</text>
+            {(i === 0 || y(vMin) - y(vMax) >= 12) && (
+              <text x={padL - 4} y={y(h) + 4} textAnchor="end" fontSize="10" fill={text}>{formatElevation(h)}</text>
+            )}
           </g>
         ))}
         <line x1={padL} x2={W - padR} y1={H - padB} y2={H - padB} stroke={grid} strokeWidth="1" />
         {orangeAreas.map((d, i) => <path key={i} d={d} fill={`url(#${gradId}o)`} />)}
         <path d={lineD} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
+        {purpleDs.map((d, i) => (
+          <path key={`f${i}`} className="elevation-forced" d={d} fill="none" stroke="#6F00FF" strokeWidth="2" strokeLinejoin="round" />
+        ))}
         {blueD && <path d={areaOf(blue[0], blue[1])} fill={`url(#${gradId}b)`} />}
         {blueD && <path d={blueD} fill="none" stroke="#0091ff" strokeWidth="2.5" strokeLinejoin="round" />}
+        {(sights || []).filter((s) => s.d >= v0 - 0.5 && s.d <= v1 + 0.5).map((s, i) => {
+          // A small pin standing on the line where each sight is, in the
+          // line's own colour there.
+          const px = x(Math.max(v0, Math.min(v1, s.d)));
+          const py = y(hAt(s.d));
+          const inBlue = blue && s.d >= blue[0] && s.d <= blue[1];
+          const inForced = (forced || []).some(([f0, f1]) => s.d >= f0 && s.d <= f1);
+          const fill = inBlue ? "#0091ff" : inForced ? "#6F00FF" : "#ff8800";
+          return (
+            <path
+              key={`s${i}`}
+              className="elevation-sight"
+              d={`M${px.toFixed(1)},${py.toFixed(1)} l-3.6,-5.4 a4.3,4.3 0 1 1 7.2,0 z`}
+              fill={fill}
+              stroke="#fff"
+              strokeWidth="1.2"
+              strokeLinejoin="round"
+              pointerEvents="none"
+            >
+              <title>{s.name}</title>
+            </path>
+          );
+        })}
         <text x={padL} y={H - 6} fontSize="10" fill={text}>{v0 > 0.5 ? formatDistance(v0) : "0"}</text>
         <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{formatDistance(v1)}</text>
         {cd != null && (
@@ -1390,7 +1430,6 @@ export default function Map() {
   // held press): the release that ends that gesture can reach the map, and the
   // map's click handler ignores it.
   const menuClosedAtRef = useRef(0);
-  const [isSideMenuOpen, setIsSideMenuOpen] = useState(false);
   const [selectedFeature, setSelectedFeature] = useState(null);
   const [sheetLevel, setSheetLevel] = useState(0);
   const preferredSheetLevel = useRef(0);
@@ -1571,7 +1610,6 @@ export default function Map() {
   const [nameAlert, setNameAlert] = useState(false);
   const [descAlert, setDescAlert] = useState(false);
   const descTargetRef = useRef(null);
-  const [deleteAllAlert, setDeleteAllAlert] = useState(false);
   // { collection, count } — only opened for a collection that has members.
   const [deleteCollectionAlert, setDeleteCollectionAlert] = useState(null);
   // Deleting a whole selection, when it carries a folder that is not empty:
@@ -1703,11 +1741,6 @@ export default function Map() {
   // before the walk rather than after it. Holds { run } - the trace to start
   // if the user says Continue.
   const [traceWebAlert, setTraceWebAlert] = useState(null);
-  // Asked before every trace: on foot, by bike or by car. Holds { path, run } -
-  // run(mode) is what Start continues with. The chosen mode waits in the ref
-  // until the alert has dismissed, like traceWebAlert's run.
-  const [traceModeAlert, setTraceModeAlert] = useState(null);
-  const traceModeChoiceRef = useRef(null);
   // One tracing record about to be deleted, pending confirm: { target, rec }.
   const [deleteTraceAlert, setDeleteTraceAlert] = useState(null);
   // One overlay cannot open another while it is still dismissing, so the
@@ -2075,7 +2108,7 @@ export default function Map() {
 
   // A toast can be flicked away in any direction — it is a small target and the
   // user has no reason to aim. The pill follows the finger, then either leaves
-  // or springs back, like the side menu and the panel.
+  // or springs back, like the panel.
   const toastRef = useRef(null);
   // What is on the pill right now, for the gesture handlers: they are built
   // once and would otherwise read the message as it was when they were made.
@@ -2123,47 +2156,6 @@ export default function Map() {
     },
     trackTouch: true,
     trackMouse: true,
-  });
-
-  // Refs for finger-following swipe gestures
-  const sideMenuRef = useRef(null);
-  const sideMenuOverlayRef = useRef(null);
-
-  // Swipe right closes the side menu (finger-following)
-  const sideMenuSwipe = useSwipeable({
-    onSwiping: (e) => {
-      if (!sideMenuRef.current) return;
-      if (e.deltaX <= 0) return; // only rightward (closing) follows finger
-      sideMenuRef.current.style.transition = "none";
-      sideMenuRef.current.style.transform = `translateX(${e.deltaX}px)`;
-      if (sideMenuOverlayRef.current) {
-        const width = sideMenuRef.current.offsetWidth;
-        const progress = Math.min(1, e.deltaX / width);
-        sideMenuOverlayRef.current.style.transition = "none";
-        sideMenuOverlayRef.current.style.opacity = String(1 - progress);
-      }
-    },
-    onSwiped: (e) => {
-      const el = sideMenuRef.current;
-      const ov = sideMenuOverlayRef.current;
-      if (!el) return;
-      el.style.transition = "transform 0.2s ease";
-      if (ov) ov.style.transition = "opacity 0.2s ease";
-      const shouldClose = e.dir === "Right" && (e.deltaX > 80 || e.velocity > 0.5);
-      if (shouldClose) {
-        el.style.transform = "translateX(100%)";
-        if (ov) ov.style.opacity = "0";
-        setTimeout(() => {
-          setIsSideMenuOpen(false);
-        }, 200);
-      } else {
-        el.style.transform = "";
-        if (ov) ov.style.opacity = "";
-      }
-    },
-    trackTouch: true,
-    trackMouse: true,
-    delta: 10,
   });
 
   // Swipe down (portrait) or left (landscape) closes the feature detail panel
@@ -6786,7 +6778,6 @@ export default function Map() {
         map.setPaintProperty(layerId, "line-width", 6);
         map.setPaintProperty(layerId, "line-opacity", 0.8);
       }
-      const restoreDrag = [];
       if (!solo && !elevationOpen) {
         path.vertices.forEach((v) => {
           const el = v.marker.getElement();
@@ -6805,11 +6796,8 @@ export default function Map() {
             el.classList.add(!solo ? "feature-glow" : "feature-glow-grey");
             glowEls.push(el);
           }
-          const wasDraggable = m.isDraggable();
-          if (!wasDraggable) {
-            m.setDraggable(true);
-            restoreDrag.push(m);
-          }
+          // Not draggable from here: a sight moves only from its own
+          // panel, once opened.
         });
       }
       return () => {
@@ -6819,7 +6807,6 @@ export default function Map() {
         }
         glowEls.forEach((el) => el.classList.remove(
           "feature-glow", "feature-glow-blue", "feature-glow-grey"));
-        restoreDrag.forEach((m) => m.setDraggable(false));
       };
     }
   }, [selectedFeature, sightActionsOpen, hoveredSight, detailsActionsOpen, elevationOpen]);
@@ -6884,21 +6871,21 @@ export default function Map() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedFeature]);
 
-  // Close the panels whenever a context menu or the side menu opens — each of
+  // Close the panels whenever a context menu opens — each of
   // those is the user asking for something else.
   //
   // The feature panel (list or details) is the one exception, and only for the
   // map's own right-click / long-press menu: adding a marker or starting a path
   // there is usually the next thing after browsing, and it files into whichever
   // folder the list is showing, so the panel stays and simply switches to the
-  // new feature's details. The side menu and a marker's own menu still close it.
+  // new feature's details. A marker's own menu still closes it.
   useEffect(() => {
-    if (markerMenu || mapClickMenu || isSideMenuOpen) setShowOfflineMapsPanel(false);
-    if (markerMenu || isSideMenuOpen) {
+    if (markerMenu || mapClickMenu) setShowOfflineMapsPanel(false);
+    if (markerMenu) {
       setSelectedFeature(null);
       setOpenFeaturesList(false);
     }
-  }, [markerMenu, mapClickMenu, isSideMenuOpen]);
+  }, [markerMenu, mapClickMenu]);
 
   // The map's context menu belongs to the point and the screen it was opened
   // on: turning the phone, resizing the window or pressing Escape closes it
@@ -7382,18 +7369,6 @@ export default function Map() {
       showToast("Could not create the link. Check your connection.", 3000);
       return null;
     }
-  };
-
-  const handleCopyFeatures = async () => {
-    setMapClickMenu(null);
-    const url = await uploadShareFeatures();
-    if (url) shareOrCopy({ url, kind: "Link" });
-  };
-
-  const handleCopyEmbeddedFeatures = async () => {
-    setMapClickMenu(null);
-    const url = await uploadShareFeatures();
-    if (url) shareOrCopy({ text: buildEmbedCode(url), kind: "Embed code" });
   };
 
   // --- Import/Export handlers ---
@@ -7885,16 +7860,6 @@ export default function Map() {
     };
   };
 
-  const handleExportAll = () => {
-    setMapClickMenu(null);
-    const { data, scope, baseName } = collectForShare();
-    if (data.markers.length === 0 && data.paths.length === 0) {
-      showToast("No features to export.", 2000);
-      return;
-    }
-    setExportAlert({ data, scope, baseName });
-  };
-
   const handleExportPath = () => {
     const path = mapClickMenu?.path;
     setMapClickMenu(null);
@@ -7975,25 +7940,6 @@ export default function Map() {
     }
     await runExport(job);
   };
-
-  const handleDeleteAllFeatures = () => {
-    setMapClickMenu(null);
-    setDeleteAllAlert(true);
-  };
-
-  // IonAlert closes on Escape but does not commit on Enter — wire Enter to
-  // the destructive button so keyboard users can confirm deletion.
-  useEffect(() => {
-    if (!deleteAllAlert) return;
-    const onKey = (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      setDeleteAllAlert(false);
-      confirmDeleteAllFeatures();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [deleteAllAlert]);
 
   const confirmDeleteAllFeatures = () => {
     if (pendingDeleteRef.current) {
@@ -9824,6 +9770,58 @@ export default function Map() {
   // to the same line the profile was sampled from: dragged, it snaps to the
   // path and reports its distance along it; the chart moving the cursor moves
   // it there.
+  // The stretches of a path drawn purple on the map - forced straight, off
+  // the roads - as [from, to] distances along the line its profile was
+  // sampled on, so the chart can draw them purple too. Same rules as
+  // updatePathLine's colouring.
+  const forcedRanges = (path) => {
+    if (!path) return [];
+    const out = [];
+    const add = (d0, d1) => {
+      const last = out[out.length - 1];
+      if (last && Math.abs(last[1] - d0) < 0.01) last[1] = d1;
+      else out.push([d0, d1]);
+    };
+    let along = 0;
+    if (path.roadSnap && path.snappedSegments) {
+      for (const seg of path.snappedSegments) {
+        if (!seg.coords || seg.coords.length < 2) continue;
+        const cum = cumulativeDistances(seg.coords);
+        const len = cum[cum.length - 1];
+        if (seg.type === "direct" || seg.type === "offset") add(along, along + len);
+        along += len;
+      }
+      return out;
+    }
+    const verts = path.vertices || [];
+    const n = verts.length;
+    const segs = [];
+    for (let i = 0; i < n - 1; i++) segs.push([verts[i], verts[i + 1], verts[i].force || verts[i + 1].force]);
+    if (path.isCircuit && n >= 2) segs.push([verts[n - 1], verts[0], verts[n - 1].force || verts[0].force || path.closingForced]);
+    for (const [a, b, forced] of segs) {
+      const len = cumulativeDistances([a.lngLat, b.lngLat])[1];
+      if (forced) add(along, along + len);
+      along += len;
+    }
+    return out;
+  };
+  // Where a path's shown sights sit along it, for the chart's pins: each
+  // snapped to the same line the profile was sampled on.
+  const sightMarks = (path) => {
+    const h = pathHelpersRef.current;
+    if (!path || !h) return [];
+    let line;
+    try { line = h.getRenderedLine(path); } catch { return []; }
+    if (!line || line.length < 2) return [];
+    const cum = cumulativeDistances(line);
+    return visibleSights(path)
+      .filter((s) => !s._hidden)
+      .map((s) => {
+        const ll = s.getLngLat();
+        const hit = h.closestPointOnLineWithIndex(line, [ll.lng, ll.lat]);
+        return { d: distanceAtSegment(line, cum, hit.segmentIndex, hit.t), name: s._markerName || "Sight" };
+      });
+  };
   const elevDotRef = useRef(null); // { marker, line, cum }
   const elevDotPath = elevationOpen && selectedFeature?.type === "path" && selectedFeature.path._elevation
     ? selectedFeature.path
@@ -10504,20 +10502,16 @@ export default function Map() {
       // trace only: the pre-trace snapshot puts it back afterwards.
       confirmTracePath(mode, path);
     };
-    // Both questions come BEFORE anything is given up: somebody who says
-    // Cancel to either must be left exactly where they were, panel and all,
-    // rather than on a bare map. First how to travel, then - in a browser,
-    // which records nothing - whether to go on anyway.
-    setTraceModeAlert({
-      path,
-      run: (mode) => {
-        if (!canRecordWalks()) {
-          setTraceWebAlert({ run: () => go(mode) });
-          return;
-        }
-        go(mode);
-      },
-    });
+    // Traced the way the path was made: its own snapping, or straight lines
+    // for a free path. In a browser, which records nothing, the user is asked
+    // first whether to go on anyway - BEFORE anything is given up, so Cancel
+    // leaves them exactly where they were, panel and all.
+    const mode = path.roadSnap || null;
+    if (!canRecordWalks()) {
+      setTraceWebAlert({ run: () => go(mode) });
+      return;
+    }
+    go(mode);
   };
 
   // A RECORD is a claim about where its owner was, so it is only made where
@@ -11318,6 +11312,9 @@ export default function Map() {
     return sights.some((sm) => set.has(sm)) ? "with-sights" : "path-only";
   };
 
+  // Set when a single untick leaves nothing ticked; see the effect below
+  // leaveSelectFeatures.
+  const emptiedByClickRef = useRef(false);
   const toggleAddSelection = (ref) => {
     if (!canTickForAdd(ref)) return;
     setAddSelection((cur) => {
@@ -11344,6 +11341,7 @@ export default function Map() {
       if (wasOn && !(!ref._isCollection && ref._sightPath)) {
         pickParents(ref).forEach((r) => next.delete(r));
       }
+      emptiedByClickRef.current = cur.size > 0 && next.size === 0;
       return next;
     });
   };
@@ -11385,6 +11383,15 @@ export default function Map() {
     setSelectMode(false);
     setAddSelection(new Set());
   };
+
+  // Unticking the last ticked row, one click at a time, ends the mode as if
+  // Close had been pressed. Emptied any other way - Deselect all, or a delete
+  // that took what was ticked - the mode stays.
+  useEffect(() => {
+    if (!emptiedByClickRef.current) return;
+    emptiedByClickRef.current = false;
+    if (selectMode && addSelection.size === 0) setSelectMode(false);
+  }, [selectMode, addSelection]);
 
   // Everything the ticks come to, as two flat sets. topLevelPicks has already
   // dropped anything whose parent is ticked as well, so a folder and the things
@@ -11884,7 +11891,6 @@ export default function Map() {
     const m = createMarkerRef.current(center);
     fileInActiveCollection(m);
     saveNewMarker(m);
-    setIsSideMenuOpen(false);
     setSelectedFeature({ type: "marker", marker: m });
     setSheetLevel(preferredSheetLevel.current);
   };
@@ -12168,7 +12174,7 @@ export default function Map() {
 
   // Nothing is asked first: recording begins as Free, which is what every mode
   // but Foot/Bike/Car amounted to anyway. There is still a way straight back
-  // out - while recording the side menu offers "Stop path recording", and
+  // out - the recording bar's Stop button ends it, and
   // handleStopPathRecording leaves the mode silently when nothing was started.
   const handleRecordPath = () => {
     setMapClickMenu(null);
@@ -14316,8 +14322,8 @@ export default function Map() {
     setSelectedFeature(null);
     // The offline panel renders on showOfflineMapsPanel && !selectedFeature,
     // and the features list on showFeaturesList alone - so without this the two
-    // stack. Clearing it here covers the side-menu route as well as the list's
-    // own offline button.
+    // stack. Clearing it here covers the list's own
+    // offline button.
     setOpenFeaturesList(false);
     setSheetLevel(preferredSheetLevel.current);
     setShowOfflineMapsPanel(true);
@@ -15011,7 +15017,7 @@ export default function Map() {
         header="RontoMap"
         message={
           // Embedded, most of the full app's instructions are untrue: there is no
-          // context menu to add features with, no detail panels and no side menu.
+          // context menu to add features with and no detail panels.
           // About is reachable there at all only because the attribution icon
           // opens it. So an embed gets its own, shorter list.
           isEmbeddedRef.current
@@ -15198,38 +15204,6 @@ export default function Map() {
         message={"The location coming from this phone is being faked, so the walk cannot be recorded. Turn off the app that is setting a mock location and start the trace again."}
         buttons={[{ text: "Close", role: "cancel" }]}
       />
-      {/* How to travel, asked before every trace. The path's own snapping is
-          preselected; a free path has none, and Start waits for a choice. What
-          follows runs from onDidDismiss, so no two alerts are up at once. */}
-      <IonAlert
-        isOpen={!!traceModeAlert}
-        cssClass={alertClass()}
-        onDidDismiss={() => {
-          const run = traceModeAlert?.run;
-          const mode = traceModeChoiceRef.current;
-          traceModeChoiceRef.current = null;
-          setTraceModeAlert(null);
-          if (mode) run?.(mode);
-        }}
-        header="Trace path"
-        inputs={["foot", "bike", "car"].map((mode) => ({
-          type: "radio",
-          label: mode === "foot" ? "Foot" : mode === "bike" ? "Bike" : "Car",
-          value: mode,
-          checked: traceModeAlert?.path?.roadSnap === mode,
-        }))}
-        buttons={[
-          {
-            text: "Start",
-            handler: (mode) => {
-              if (!mode) return false;
-              traceModeChoiceRef.current = mode;
-              return true;
-            },
-          },
-          { text: "Cancel", role: "cancel" },
-        ]}
-      />
       <IonAlert
         isOpen={!!deleteTraceAlert}
         cssClass={alertClass()}
@@ -15295,17 +15269,6 @@ export default function Map() {
               if (victims) runDeleteSelection(victims);
             },
           },
-          { text: "Close", role: "cancel" },
-        ]}
-      />
-      <IonAlert
-        isOpen={deleteAllAlert}
-        cssClass={alertClass()}
-        onDidDismiss={() => setDeleteAllAlert(false)}
-        header="Delete all features"
-        message="Are you sure you want to delete all markers and paths?"
-        buttons={[
-          { text: "Delete", role: "destructive", handler: confirmDeleteAllFeatures },
           { text: "Close", role: "cancel" },
         ]}
       />
@@ -15562,63 +15525,6 @@ export default function Map() {
           { text: "Cancel", role: "cancel" },
         ]}
       />
-      {isSideMenuOpen && (
-        <>
-          <div
-            ref={sideMenuOverlayRef}
-            className="side-menu-overlay"
-            onClick={() => setIsSideMenuOpen(false)}
-          />
-          <div
-            {...sideMenuSwipe}
-            ref={(el) => { sideMenuRef.current = el; sideMenuSwipe.ref(el); }}
-            className={`side-menu${idMapStyle === "rontomap_streets_dark" ? " side-menu-dark" : ""}`}
-          >
-            <div className="side-menu-header">
-              <img src="/icons/icon-192.png" alt="" className="side-menu-logo" />
-              <span className="side-menu-title">RontoMap</span>
-              <button
-                className="side-menu-close"
-                aria-label="Close Menu"
-                ref={(el) => {
-                  // Reuse the shared map-control tooltip (hover + mobile
-                  // long-press, dark-mode aware). The dataset guard prevents
-                  // re-adding if the ref callback runs more than once.
-                  if (el && !el.dataset.tipReady) {
-                    el.dataset.tipReady = "1";
-                    addMapControlTooltip(el, "Close Menu", "left");
-                  }
-                }}
-                onClick={() => setIsSideMenuOpen(false)}
-              >
-                <IonIcon icon={closeOutline} />
-              </button>
-            </div>
-            <div className="side-menu-separator" />
-            <button onClick={handleAddMarkerAtCenter}>Add marker</button>
-            <button onClick={() => {
-              setIsSideMenuOpen(false);
-              handleCreatePath({ overrideLngLat: getUnobstructedCenterLL() });
-            }}>Create path</button>
-            {isRecordingTrack ? (
-              <button onClick={() => { setIsSideMenuOpen(false); handleStopPathRecording(); }}>Stop path recording</button>
-            ) : (
-              <button onClick={() => { setIsSideMenuOpen(false); handleRecordPath(); }}>Record path</button>
-            )}
-            <div className="side-menu-separator" />
-            <button onClick={() => { setIsSideMenuOpen(false); setSelectedFeature(null); setSheetLevel(preferredSheetLevel.current); setOpenFeaturesList(true); }}>Features list</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleCopyFeatures(); }}>Copy link to features</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleCopyEmbeddedFeatures(); }}>Copy embed code for features</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleExportAll(); }}>Export features to file</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleImportFeatures(); }}>Import features</button>
-            <button onClick={() => { setIsSideMenuOpen(false); handleDeleteAllFeatures(); }}>Delete all features</button>
-            <div className="side-menu-separator" />
-            <button onClick={() => { setIsSideMenuOpen(false); handleOpenOfflineMaps(); }}>Offline maps</button>
-            <div className="side-menu-separator" />
-            <button onClick={() => { setIsSideMenuOpen(false); setShowAbout(true); }}>About</button>
-          </div>
-        </>
-      )}
       {mapClickMenu && (
         <>
           <div
@@ -15697,9 +15603,8 @@ export default function Map() {
             {!menuNoAdd && <button onClick={handleCreatePath}>Create path here</button>}
             {/* No "here": every other entry acts on the clicked point, but a
                 recording starts from the user's live position and ignores it.
-                Hidden while one is running, as the side menu's entry is - it
-                swaps to "Stop path recording" there, which has no business in a
-                menu about a place. */}
+                Hidden while one is running: stopping it is the recording bar's
+                job, and has no business in a menu about a place. */}
             {!isRecordingTrack && !menuNoAdd && <button onClick={handleRecordPath}>Record path</button>}
           </div>
         </>
@@ -17159,8 +17064,8 @@ export default function Map() {
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
-                      icon={sightsOpen ? chevronUpOutline : pinOutline}
-                      className={`panel-list-icon${sightsOpen ? "" : " panel-list-icon-sight"}`}
+                      icon={sightsOpen ? chevronUpOutline : chevronDownOutline}
+                      className="panel-list-icon"
                     />
                     <div className="panel-list-text">
                       <span className="panel-list-name">Sights</span>
@@ -17280,10 +17185,10 @@ export default function Map() {
                       onClick={() => { if (el) setElevationOpen((open) => !open); }}
                       onContextMenu={(e) => e.preventDefault()}
                     >
-                      {/* Folded, the row shows what it holds; open, the up
+                      {/* Folded, a down arrow that opens it; open, the up
                           arrow that folds it again. */}
                       <IonIcon
-                        icon={elevationOpen && el ? chevronUpOutline : trendingUpOutline}
+                        icon={elevationOpen && el ? chevronUpOutline : chevronDownOutline}
                         className="panel-list-icon"
                       />
                       <div className="panel-list-text">
@@ -17312,6 +17217,8 @@ export default function Map() {
                             if (r && (elevCursorD == null || elevCursorD < r[0] || elevCursorD > r[1])) setElevCursorD(r[0]);
                           }}
                           onSelecting={setElevBrush}
+                          forced={forcedRanges(selectedFeature.path)}
+                          sights={sightMarks(selectedFeature.path)}
                         />
                       </div>
                     )}
@@ -17332,7 +17239,7 @@ export default function Map() {
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     <IonIcon
-                      icon={tracesOpen ? chevronUpOutline : ribbonOutline}
+                      icon={tracesOpen ? chevronUpOutline : chevronDownOutline}
                       className="panel-list-icon"
                     />
                     <div className="panel-list-text">
@@ -17354,8 +17261,24 @@ export default function Map() {
                   </div>
                 );
               })()}
-              {tracesOpen &&
-                (selectedTarget?._traces || []).map((rec) => {
+              {tracesOpen && (() => {
+                // On a path that is snapped to a way of travelling, the
+                // quickest finished trace in that same mode earns the gold
+                // ribbon. A free path has no common measure, so none.
+                const snap = selectedFeature.type === "path" ? selectedTarget?.roadSnap : null;
+                let bestId = null;
+                if (snap) {
+                  // Only once there is something to beat: two or more.
+                  const rivals = (selectedTarget._traces || []).filter((r) =>
+                    r.finishedAt != null && r.durationMs != null && (r.mode ?? snap) === snap);
+                  if (rivals.length >= 2) {
+                    let best = Infinity;
+                    for (const r of rivals) {
+                      if (r.durationMs < best) { best = r.durationMs; bestId = r.id; }
+                    }
+                  }
+                }
+                return (selectedTarget?._traces || []).map((rec) => {
                   // Records made before names existed have none, so the date is
                   // derived rather than assumed.
                   const dateName = formatDateYMD(new Date(rec.startedAt));
@@ -17364,15 +17287,7 @@ export default function Map() {
                   // finishedAt or durationMs, so it shows its time alone where
                   // a trace shows a range and how long it took.
                   const isSpan = rec.finishedAt != null;
-                  // How a path's record was travelled: its own mode, or for
-                  // one made before modes were kept, the path's. Leads the
-                  // line, as the mode leads a path row's. A marker's or
-                  // sight's visit has none.
-                  const recMode = selectedFeature.type === "path"
-                    ? rec.mode ?? selectedTarget?.roadSnap
-                    : null;
                   const info = [
-                    recMode === "foot" ? "Foot" : recMode === "bike" ? "Bike" : recMode === "car" ? "Car" : null,
                     // Repeated below only once renamed: otherwise the date
                     // would show on both lines.
                     name === dateName ? null : dateName,
@@ -17392,15 +17307,10 @@ export default function Map() {
                       {...detailRowHover(rec.id)}
                       onContextMenu={(e) => e.preventDefault()}
                     >
-                      {/* A path's record shows how it was travelled - its own
-                          mode, or for one made before modes were kept, the
-                          path's. A marker's or sight's visit keeps the ribbon. */}
+                      {/* The fastest trace's ribbon is gold. */}
                       <IonIcon
-                        icon={recMode === "foot" ? walkOutline
-                          : recMode === "bike" ? bicycleOutline
-                          : recMode === "car" ? carOutline
-                          : ribbonOutline}
-                        className="panel-list-icon"
+                        icon={rec.id === bestId ? ribbon : ribbonOutline}
+                        className={`panel-list-icon${rec.id === bestId ? " panel-trace-best" : ""}`}
                       />
                       <div className="panel-list-text">
                         <span className="panel-list-name">{name}</span>
@@ -17428,7 +17338,8 @@ export default function Map() {
                       )}
                     </div>
                   );
-                })}
+                });
+              })()}
               {(() => {
                 const target = selectedFeature.type === "path" ? selectedFeature.path : selectedFeature.marker;
                 const desc = target?._description || "";

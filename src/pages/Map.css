@@ -647,133 +647,6 @@ ion-icon.mapboxgl-ctrl-geocoder--icon-search {
   background: #2a2a2a;
 }
 
-/* Side menu panel */
-.side-menu-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1002;
-  background: rgba(0, 0, 0, 0.3);
-}
-
-.side-menu {
-  position: fixed;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  width: 360px;
-  background: white;
-  z-index: 1003;
-  padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
-  padding-bottom: calc(env(safe-area-inset-top, 0px) + 10px);
-  overflow-y: auto;
-  box-shadow: -2px 0 12px rgba(0, 0, 0, 0.15);
-  animation: side-menu-slide-in 0.2s ease-out;
-}
-
-@keyframes side-menu-slide-in {
-  from {
-    transform: translateX(100%);
-  }
-  to {
-    transform: translateX(0);
-  }
-}
-
-.side-menu-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 10px;
-}
-
-.side-menu-logo {
-  width: 36px;
-  height: 36px;
-  border-radius: 4px;
-}
-
-.side-menu-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #333;
-  flex: 1;
-}
-
-.side-menu-close {
-  position: relative; /* anchor the "Close Menu" tooltip to the button */
-  width: 36px;
-  height: 36px;
-  border-radius: 4px;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
-  background: white;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  color: #333;
-  margin-left: auto;
-  font-size: 20px;
-}
-
-.side-menu-close:hover {
-  background: #f0f0f0;
-}
-
-.side-menu button:not(.side-menu-close) {
-  display: block;
-  height: 36px;
-  width: 100%;
-  padding: 10px 10px;
-  text-align: left;
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 14px;
-  color: #333;
-}
-
-.side-menu button:not(.side-menu-close):hover {
-  background: #f0f0f0;
-}
-
-.side-menu-separator {
-  height: 1px;
-  background: rgba(0, 0, 0, 0.1);
-  margin: 10px 0;
-}
-
-.side-menu-dark {
-  background: #1a1a1a;
-  box-shadow: -2px 0 12px rgba(0, 0, 0, 0.4);
-}
-
-.side-menu-dark button:not(.side-menu-close) {
-  color: white;
-}
-
-.side-menu-dark button:not(.side-menu-close):hover {
-  background: #2a2a2a;
-}
-
-.side-menu-dark .side-menu-separator {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.side-menu-dark .side-menu-title {
-  color: white;
-}
-
-.side-menu-dark .side-menu-close {
-  color: #aaa;
-  border-color: rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.side-menu-dark .side-menu-close:hover {
-  background: #2a2a2a;
-}
-
 /* Rename modal */
 .rename-modal-backdrop {
   position: fixed;
@@ -1287,7 +1160,6 @@ textarea.rename-modal-input {
 .panel,
 .panel-details-scroll,
 .panel-list-items,
-.side-menu,
 .marker-menu {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -1295,7 +1167,6 @@ textarea.rename-modal-input {
 .panel::-webkit-scrollbar,
 .panel-details-scroll::-webkit-scrollbar,
 .panel-list-items::-webkit-scrollbar,
-.side-menu::-webkit-scrollbar,
 .marker-menu::-webkit-scrollbar {
   display: none;
   width: 0;
@@ -1438,6 +1309,11 @@ textarea.rename-modal-input {
 
 .panel-dark .panel-hidden-indicator {
   color: #aaa;
+}
+
+/* The fastest trace of a snapped path. */
+.panel-list-icon.panel-trace-best {
+  color: #f5b301 !important;
 }
 
 .panel-name-actions {
@@ -2020,7 +1896,7 @@ textarea.rename-modal-input {
 /* The app's own icon beside the About heading. Done as a ::before rather than
    markup because IonAlert's header is a plain string - Ionic strips HTML from
    alert strings unless innerHTMLTemplatesEnabled is turned on globally, which
-   is not worth switching on for a logo. Same file the side menu shows. */
+   is not worth switching on for a logo. */
 .alert-about .alert-title {
   display: flex !important;
   align-items: center !important;
