@@ -70,6 +70,7 @@ import {
   summarize,
   smoothProfile,
   smoothPathD,
+  downsample,
 } from "../services/elevation";
 import "mapbox-gl/dist/mapbox-gl.css";
 import MapboxGeocoder from "@mapbox/mapbox-gl-geocoder";
@@ -823,6 +824,126 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
   );
 }
 
+// The pointer side of a chart along a path: the elevation chart and each
+// tracing record's chart share it, so they answer a finger or a mouse alike.
+// Works in the chart's own x units (u0..u1, metres or seconds); cursorX is the
+// blue line's place in svg units (null: none). A press on the blue line drags
+// it (onCursor); a press elsewhere drags out a stretch (onSelecting while it
+// lasts), which on letting go is zoomed into (onRange) - or, too short to mean
+// anything, was a tap that moves the blue line there.
+// A finger moving up or down scrolls the panel (touch-action: pan-y), so on
+// touch nothing happens until the move is clearly sideways. A mouse acts at once.
+function useChartPointer({ W, padL, plotW, u0, u1, cursorX, onCursor, onRange, onSelecting }) {
+  const toU = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * W;
+    return u0 + Math.max(0, Math.min(1, (sx - padL) / plotW)) * (u1 - u0);
+  };
+  const [brush, setBrush] = useState(null); // [from, to]
+  const brushRef = useRef(null);
+  const setBrushBoth = (b) => {
+    brushRef.current = b;
+    setBrush(b);
+    onSelecting?.(b ? [Math.min(b[0], b[1]), Math.max(b[0], b[1])] : null);
+  };
+  const touchDownRef = useRef(null);
+  // What a press drags: the blue line when it lands on it, else a new stretch.
+  const grabRef = useRef(null);
+  const grabAt = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * W;
+    return cursorX != null && Math.abs(sx - cursorX) <= 10 ? "cursor" : "brush";
+  };
+  const drag = (e) => {
+    const u = toU(e);
+    if (grabRef.current === "cursor") onCursor?.(u);
+    else if (grabRef.current === "brush") setBrushBoth([brushRef.current ? brushRef.current[0] : u, u]);
+  };
+  const onPointerDown = (e) => {
+    e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    grabRef.current = grabAt(e);
+    const u = toU(e);
+    brushRef.current = null;
+    if (e.pointerType === "touch") {
+      touchDownRef.current = { id: e.pointerId, u, x: e.clientX, y: e.clientY, mode: null };
+      return;
+    }
+    if (grabRef.current === "cursor") onCursor?.(u);
+    else setBrushBoth([u, u]);
+  };
+  const onPointerMove = (e) => {
+    // The mouse pointer tells the two apart: left-right arrows on the blue
+    // line, which drags it, a crosshair elsewhere, where a drag picks a
+    // stretch.
+    if (e.pointerType === "mouse" && !grabRef.current) {
+      e.currentTarget.style.cursor = grabAt(e) === "cursor" ? "ew-resize" : "crosshair";
+    }
+    if (!e.currentTarget.hasPointerCapture?.(e.pointerId) || !grabRef.current) return;
+    const down = touchDownRef.current;
+    if (down?.id === e.pointerId) {
+      if (!down.mode) {
+        const dx = Math.abs(e.clientX - down.x);
+        const dy = Math.abs(e.clientY - down.y);
+        if (dx < 6 && dy < 6) return;
+        down.mode = dx >= dy ? "scrub" : "scroll";
+        if (down.mode === "scrub" && grabRef.current === "brush") setBrushBoth([down.u, down.u]);
+      }
+      if (down.mode === "scroll") return;
+    }
+    drag(e);
+  };
+  const onPointerUp = (e) => {
+    const down = touchDownRef.current;
+    touchDownRef.current = null;
+    const b = brushRef.current;
+    const grab = grabRef.current;
+    grabRef.current = null;
+    if (b) setBrushBoth(null);
+    const tapAt = down?.id === e.pointerId && !down.mode ? down.u : null;
+    if (grab === "brush" && b) {
+      const lo = Math.min(b[0], b[1]);
+      const hi = Math.max(b[0], b[1]);
+      if (hi - lo >= (u1 - u0) * 0.03 && hi - lo > 0) {
+        onRange?.([lo, hi]);
+        return;
+      }
+      onCursor?.(b[0]);
+      return;
+    }
+    if (tapAt != null) onCursor?.(tapAt);
+  };
+  const onPointerCancel = () => {
+    touchDownRef.current = null;
+    grabRef.current = null;
+    if (brushRef.current) setBrushBoth(null);
+  };
+  // The detail panel closes on a swipe (left in landscape), and react-swipeable
+  // listens natively on the panel, so a drag along the chart would carry the
+  // panel with it. Stopped here, natively, before it gets there; the pointer
+  // events the cursor runs on are separate and unaffected.
+  const svgRef = useRef(null);
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const stop = (e) => e.stopPropagation();
+    el.addEventListener("touchstart", stop, { passive: true });
+    el.addEventListener("touchmove", stop, { passive: true });
+    el.addEventListener("mousedown", stop);
+    return () => {
+      el.removeEventListener("touchstart", stop);
+      el.removeEventListener("touchmove", stop);
+      el.removeEventListener("mousedown", stop);
+    };
+  }, []);
+  const b = brush && brush[1] !== brush[0] ? [Math.min(brush[0], brush[1]), Math.max(brush[0], brush[1])] : null;
+  return {
+    brush: b,
+    svgRef,
+    handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onClick: (e) => e.stopPropagation() },
+  };
+}
+
 // A path's elevation: the profile along its length, its totals, and a cursor.
 // elevation is { source, ascent, descent, min, max, profile: [[d, h], ...] }.
 // cursorD is the distance along the path the blue line marks (null: none);
@@ -835,7 +956,7 @@ function ChooserModal({ chooser, isDark, onClose, onChoose }) {
 // while the drag lasts), and letting go zooms the chart into it (onRange).
 // range is that stretch ([from, to] metres, or null for the whole path), and
 // Reset goes back to the whole path.
-function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor, range, onRange, onSelecting, forced, sights }) {
+function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevation, cursorD, onCursor, range, onRange, onSelecting, forced, sights, brushD }) {
   const prof = el.profile || [];
   const W = 320;
   const H = 160;
@@ -904,122 +1025,20 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
     }
     return sprof[sprof.length - 1][1];
   };
-  const toD = (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const sx = ((e.clientX - r.left) / r.width) * W;
-    return v0 + Math.max(0, Math.min(1, (sx - padL) / plotW)) * (v1 - v0);
-  };
   const cd = cursorD == null || cursorD < v0 - 0.5 || cursorD > v1 + 0.5 ? null : Math.max(v0, Math.min(v1, cursorD));
-  // The stretch being picked, while the drag lasts.
-  const [brush, setBrush] = useState(null); // [from, to]
-  const brushRef = useRef(null);
-  const setBrushBoth = (b) => {
-    brushRef.current = b;
-    setBrush(b);
-    onSelecting?.(b);
-  };
-  // A finger moving up or down scrolls the panel (touch-action: pan-y), so on
-  // touch nothing happens until the move is clearly sideways; a tap moves the
-  // blue line. A mouse acts at once.
-  const touchDownRef = useRef(null);
-  // What a press drags: the blue line when it lands on it, else a new stretch.
-  const grabRef = useRef(null);
-  const grabAt = (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const sx = ((e.clientX - r.left) / r.width) * W;
-    return cd != null && Math.abs(sx - x(cd)) <= 10 ? "cursor" : "brush";
-  };
-  const drag = (e) => {
-    const d = toD(e);
-    if (grabRef.current === "cursor") onCursor?.(d);
-    else if (grabRef.current === "brush") setBrushBoth([brushRef.current ? brushRef.current[0] : d, d]);
-  };
-  const onDown = (e) => {
-    e.stopPropagation();
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
-    grabRef.current = grabAt(e);
-    const d = toD(e);
-    brushRef.current = null;
-    if (e.pointerType === "touch") {
-      touchDownRef.current = { id: e.pointerId, d, x: e.clientX, y: e.clientY, mode: null };
-      return;
-    }
-    if (grabRef.current === "cursor") onCursor?.(d);
-    else setBrushBoth([d, d]);
-  };
-  const onMove = (e) => {
-    // The mouse pointer tells the two apart: left-right arrows on the blue
-    // line, which drags it, a crosshair elsewhere, where a drag picks a
-    // stretch.
-    if (e.pointerType === "mouse" && !grabRef.current) {
-      e.currentTarget.style.cursor = grabAt(e) === "cursor" ? "ew-resize" : "crosshair";
-    }
-    if (!e.currentTarget.hasPointerCapture?.(e.pointerId) || !grabRef.current) return;
-    const down = touchDownRef.current;
-    if (down?.id === e.pointerId) {
-      if (!down.mode) {
-        const dx = Math.abs(e.clientX - down.x);
-        const dy = Math.abs(e.clientY - down.y);
-        if (dx < 6 && dy < 6) return;
-        down.mode = dx >= dy ? "scrub" : "scroll";
-        if (down.mode === "scrub" && grabRef.current === "brush") setBrushBoth([down.d, down.d]);
-      }
-      if (down.mode === "scroll") return;
-    }
-    drag(e);
-  };
-  // Letting go of a stretch zooms into it; one too short to mean anything was
-  // a tap, and moves the blue line there instead.
-  const onUp = (e) => {
-    const down = touchDownRef.current;
-    touchDownRef.current = null;
-    const b = brushRef.current;
-    const grab = grabRef.current;
-    grabRef.current = null;
-    if (b) setBrushBoth(null);
-    const tapAt = down?.id === e.pointerId && !down.mode ? down.d : null;
-    if (grab === "brush" && b) {
-      const lo = Math.min(b[0], b[1]);
-      const hi = Math.max(b[0], b[1]);
-      if (hi - lo >= Math.max(5, (v1 - v0) * 0.03)) {
-        onRange?.([lo, hi]);
-        return;
-      }
-      onCursor?.(b[0]);
-      return;
-    }
-    if (tapAt != null) onCursor?.(tapAt);
-  };
-  const onCancel = () => {
-    touchDownRef.current = null;
-    grabRef.current = null;
-    if (brushRef.current) setBrushBoth(null);
-  };
-  // The detail panel closes on a swipe (left in landscape), and react-swipeable
-  // listens natively on the panel, so a drag along the chart would carry the
-  // panel with it. Stopped here, natively, before it gets there; the pointer
-  // events the cursor runs on are separate and unaffected.
-  const svgRef = useRef(null);
-  useEffect(() => {
-    const el = svgRef.current;
-    if (!el) return;
-    const stop = (e) => e.stopPropagation();
-    el.addEventListener("touchstart", stop, { passive: true });
-    el.addEventListener("touchmove", stop, { passive: true });
-    el.addEventListener("mousedown", stop);
-    return () => {
-      el.removeEventListener("touchstart", stop);
-      el.removeEventListener("touchmove", stop);
-      el.removeEventListener("mousedown", stop);
-    };
-  }, []);
+  const { brush: ownBrush, svgRef, handlers } = useChartPointer({
+    W, padL, plotW, u0: v0, u1: v1, cursorX: cd == null ? null : x(cd), onCursor, onRange, onSelecting,
+  });
+  // The stretch being picked here, or on another chart.
+  const brush = ownBrush || brushD || null;
   const ch = cd == null ? null : hAt(cd);
   const cx = cd == null ? 0 : x(cd);
   // Blue: the whole window once zoomed into a stretch, or the stretch being
   // picked. Orange everywhere else.
-  const bLo = brush ? Math.min(brush[0], brush[1]) : null;
-  const bHi = brush ? Math.max(brush[0], brush[1]) : null;
-  const blue = brush && bHi > bLo ? [bLo, bHi] : range && !brush ? [v0, v1] : null;
+  const blueRaw = brush
+    ? [Math.max(v0, brush[0]), Math.min(v1, brush[1])]
+    : range ? [v0, v1] : null;
+  const blue = blueRaw && blueRaw[1] > blueRaw[0] ? blueRaw : null;
   const blueD = blue ? lineOf(blue[0], blue[1]) : "";
   const orangeAreas = !blue
     ? [areaOf(v0, v1)]
@@ -1051,11 +1070,7 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         viewBox={`0 0 ${W} ${H}`}
         role="img"
         aria-label="Elevation profile"
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={onUp}
-        onPointerCancel={onCancel}
-        onClick={(e) => e.stopPropagation()}
+        {...handlers}
       >
         <defs>
           {[["o", "#ff8800"], ["b", "#0091ff"]].map(([k, color]) => (
@@ -1142,6 +1157,201 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
         <div><span>Descent</span><strong>{`↓ ${formatElevation(stats.descent)}`}</strong></div>
         <div><span>Lowest</span><strong>{formatElevation(stats.min)}</strong></div>
         <div><span>Highest</span><strong>{formatElevation(stats.max)}</strong></div>
+      </div>
+    </>
+  );
+}
+
+// The pace a trace is drawn against, per way of travelling, slowest to
+// fastest in minutes per kilometre: walking up to running, slow cycling to
+// 40 km/h, driving 15 to 150 km/h. A free path is measured as walked.
+const PACE_RANGES = { foot: [15, 3], bike: [6, 1.5], car: [4, 0.4] };
+
+// A tracing record as it travels in a shared link's Firestore document, and
+// back. Firestore holds no arrays inside arrays, so the [metres, seconds]
+// samples go flat; and it refuses undefined, so only set fields are kept.
+const traceForShare = (r) => {
+  const out = {};
+  for (const k of ["id", "name", "startedAt", "finishedAt", "durationMs", "mode"]) {
+    if (r[k] != null) out[k] = r[k];
+  }
+  if (r.samples?.length) out.samplesFlat = r.samples.flat();
+  return out;
+};
+const traceFromShare = (r) => {
+  if (!r || typeof r !== "object" || !Number.isFinite(r.startedAt)) return null;
+  const { samplesFlat, ...rest } = r;
+  const out = { ...rest, id: typeof rest.id === "string" ? rest.id : `shared-${rest.startedAt}` };
+  if (Array.isArray(samplesFlat) && samplesFlat.length >= 4) {
+    const s = [];
+    for (let i = 0; i + 1 < samplesFlat.length; i += 2) {
+      if (Number.isFinite(samplesFlat[i]) && Number.isFinite(samplesFlat[i + 1])) s.push([samplesFlat[i], samplesFlat[i + 1]]);
+    }
+    if (s.length >= 2) out.samples = s;
+  }
+  return out;
+};
+
+// "m:ss", or "h:mm:ss" from an hour.
+const formatClockSpan = (s) => {
+  const v = Math.max(0, Math.round(s));
+  const h = Math.floor(v / 3600);
+  const m = Math.floor((v % 3600) / 60);
+  const sec = String(v % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
+
+// One tracing record's pace along the path: rec.samples is [[metres, moving
+// seconds], ...]. The y-axis is pace upside down - faster is higher - over the
+// standard range for the record's mode. The x-axis is distance, or time
+// (xAxis "time"). The blue line and the zoomed stretch are shared with every
+// other chart of the path, always in metres along it (cursorD, range,
+// brushD); in time mode they are carried through the samples both ways.
+function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, range, onRange, onSelecting, brushD, xAxis, onXAxis }) {
+  const S = rec.samples;
+  const W = 320;
+  const H = 150;
+  const padL = 40;
+  const padR = 8;
+  const padT = 18;
+  const padB = 22;
+  const plotW = W - padL - padR;
+  const dEnd = Math.max(1, S[S.length - 1][0]);
+  // Along the samples, from one column to the other (both only ever grow).
+  const interp = (from, to, v) => {
+    if (v <= S[0][from]) return S[0][to];
+    for (let i = 1; i < S.length; i++) {
+      if (v <= S[i][from]) {
+        const a = S[i - 1];
+        const b = S[i];
+        return b[from] === a[from] ? b[to] : a[to] + ((v - a[from]) / (b[from] - a[from])) * (b[to] - a[to]);
+      }
+    }
+    return S[S.length - 1][to];
+  };
+  const tAt = (d) => interp(0, 1, d);
+  const dAt = (t) => interp(1, 0, t);
+  const byTime = xAxis === "time";
+  const toU = (d) => (byTime ? tAt(d) : d);
+  const toD = (u) => (byTime ? dAt(u) : u);
+  const [d0, d1] = range
+    ? [Math.max(0, Math.min(range[0], range[1])), Math.min(dEnd, Math.max(range[0], range[1]))]
+    : [0, dEnd];
+  const u0 = toU(d0);
+  const u1 = Math.max(u0 + 1e-6, toU(d1));
+  const x = (d) => padL + ((toU(d) - u0) / (u1 - u0)) * plotW;
+  // Pace over 100 m around a place (less on a short path): seconds per metre,
+  // then minutes per km or mile.
+  const unitM = imperial ? M_PER_MI : 1000;
+  const half = Math.min(50, dEnd / 10);
+  const paceAt = (d) => {
+    const a = Math.max(0, d - half);
+    const b = Math.min(dEnd, d + half);
+    return b > a ? (((tAt(b) - tAt(a)) / (b - a)) * unitM) / 60 : 0;
+  };
+  const [slowKm, fastKm] = PACE_RANGES[rec.mode] || PACE_RANGES.foot;
+  const k = unitM / 1000;
+  const slow = slowKm * k;
+  const fast = fastKm * k;
+  const y = (p) => padT + ((Math.max(fast, Math.min(slow, p)) - fast) / (slow - fast)) * (H - padT - padB);
+  const COLS = 160;
+  const series = (a, b) => {
+    const out = [];
+    for (let i = 0; i <= COLS; i++) {
+      const d = a + ((b - a) * i) / COLS;
+      out.push([x(d), y(paceAt(d))]);
+    }
+    return out;
+  };
+  const lineOf = (a, b) => smoothPathD(series(a, b));
+  const areaOf = (a, b) =>
+    `${lineOf(a, b)} L${x(b).toFixed(1)},${(H - padB).toFixed(1)} L${x(a).toFixed(1)},${(H - padB).toFixed(1)} Z`;
+  const cd = cursorD == null || cursorD < d0 - 0.5 || cursorD > d1 + 0.5 ? null : Math.max(d0, Math.min(d1, cursorD));
+  const toDRange = (r) => (r ? [toD(r[0]), toD(r[1])] : null);
+  const { brush: ownBrushU, svgRef, handlers } = useChartPointer({
+    W, padL, plotW, u0, u1,
+    cursorX: cd == null ? null : x(cd),
+    onCursor: (u) => onCursor?.(toD(u)),
+    onRange: (r) => onRange?.(toDRange(r)),
+    onSelecting: (r) => onSelecting?.(toDRange(r)),
+  });
+  const ownBrush = ownBrushU ? toDRange(ownBrushU) : null;
+  const brushAny = ownBrush || brushD || null;
+  const blueRaw = brushAny ? [Math.max(d0, brushAny[0]), Math.min(d1, brushAny[1])] : range ? [d0, d1] : null;
+  const blue = blueRaw && blueRaw[1] > blueRaw[0] ? blueRaw : null;
+  const orangeAreas = !blue
+    ? [areaOf(d0, d1)]
+    : [blue[0] > d0 ? areaOf(d0, blue[0]) : null, blue[1] < d1 ? areaOf(blue[1], d1) : null].filter(Boolean);
+  const grid = isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.12)";
+  const text = isDark ? "#bbb" : "#666";
+  const unit = imperial ? "min/mi" : "min/km";
+  const fmtPace = (p) => `${formatClockSpan(p * 60)} ${unit}`;
+  const xLabel = (d) => (byTime ? formatClockSpan(tAt(d)) : d > 0.5 ? formatDistance(d) : "0");
+  const cx = cd == null ? 0 : x(cd);
+  const cp = cd == null ? null : paceAt(cd);
+  const span = d1 - d0;
+  const secs = tAt(d1) - tAt(d0);
+  // Pauses are kept for the trace as a whole, not by place: total and pause
+  // time are the whole trace's, moving time and pace the shown stretch's.
+  const totalS = rec.finishedAt != null ? (rec.finishedAt - rec.startedAt) / 1000 : null;
+  const pauseS = totalS != null && rec.durationMs != null ? Math.max(0, totalS - rec.durationMs / 1000) : null;
+  return (
+    <>
+      <svg ref={svgRef} className="elevation-chart trace-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Pace" {...handlers}>
+        {[fast, slow].map((p, i) => (
+          <g key={i}>
+            <line x1={padL} x2={W - padR} y1={y(p)} y2={y(p)} stroke={grid} strokeWidth="1" />
+            <text x={padL - 4} y={y(p) + 4} textAnchor="end" fontSize="10" fill={text}>{formatClockSpan(p * 60)}</text>
+          </g>
+        ))}
+        <text x={padL - 4} y={padT - 7} textAnchor="end" fontSize="9" fill={text}>{unit}</text>
+        {orangeAreas.map((d, i) => <path key={i} d={d} fill="rgba(255, 136, 0, 0.15)" />)}
+        <path d={lineOf(d0, d1)} fill="none" stroke="#ff8800" strokeWidth="2" strokeLinejoin="round" />
+        {blue && <path d={areaOf(blue[0], blue[1])} fill="rgba(0, 145, 255, 0.18)" />}
+        {blue && <path d={lineOf(blue[0], blue[1])} fill="none" stroke="#0091ff" strokeWidth="2.5" strokeLinejoin="round" />}
+        <text x={padL} y={H - 6} fontSize="10" fill={text}>{xLabel(d0)}</text>
+        <text x={W - padR} y={H - 6} fontSize="10" fill={text} textAnchor="end">{xLabel(d1)}</text>
+        {cd != null && (
+          <g className="elevation-cursor">
+            <line x1={cx} x2={cx} y1={padT - 4} y2={H - padB} stroke="#0091ff" strokeWidth="1.5" />
+            <circle cx={cx} cy={y(cp)} r="4.5" fill="#0091ff" stroke="#fff" strokeWidth="1.5" />
+            <text
+              x={Math.max(padL, Math.min(W - padR, cx))}
+              y={padT - 7}
+              fontSize="10"
+              fill="#0091ff"
+              textAnchor={cx < padL + 50 ? "start" : cx > W - padR - 50 ? "end" : "middle"}
+            >
+              {`${fmtPace(cp)} · ${byTime ? formatClockSpan(tAt(cd)) : formatDistance(cd)}`}
+            </text>
+          </g>
+        )}
+      </svg>
+      {/* What the x-axis is, and - once zoomed - the way back, side by side. */}
+      <div className="trace-chart-controls" onClick={(e) => e.stopPropagation()}>
+        <div className="trace-chart-xaxis">
+          {[["distance", "Distance"], ["time", "Time"]].map(([k2, label]) => (
+            <button
+              key={k2}
+              type="button"
+              className={(xAxis || "distance") === k2 ? "active" : ""}
+              onClick={(e) => { e.stopPropagation(); onXAxis?.(k2); }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {range && (
+          <button type="button" className="elevation-reset" onClick={(e) => { e.stopPropagation(); onRange?.(null); }}>
+            Reset to whole path
+          </button>
+        )}
+      </div>
+      <div className="elevation-stats">
+        <div><span>Total time</span><strong>{totalS != null ? formatClockSpan(totalS) : "-"}</strong></div>
+        <div><span>Moving time</span><strong>{formatClockSpan(secs)}</strong></div>
+        <div><span>Pause time</span><strong>{pauseS != null ? formatClockSpan(pauseS) : "-"}</strong></div>
+        <div><span>Avg pace</span><strong>{span > 0 ? formatClockSpan((secs / span) * unitM) : "-"}</strong></div>
       </div>
     </>
   );
@@ -1536,6 +1746,13 @@ export default function Map() {
   // from one of its sights can be told from arriving at it.
   const prevSelectedFeatureRef = useRef(null);
   const [tracesOpen, setTracesOpen] = useState(false);
+  // The tracing records whose pace chart is open, by id, and the x-axis each
+  // one is drawn against ("distance", the default, or "time").
+  const [openTraceCharts, setOpenTraceCharts] = useState(() => new Set());
+  const [traceXAxis, setTraceXAxis] = useState({});
+  // Any chart along the path open: its elevation or a record's pace. The path
+  // then keeps its plain look, with the charts' blue stretch drawn over it.
+  const chartsOpen = elevationOpen || openTraceCharts.size > 0;
   // The path whose whole tracing history is about to be dropped, pending confirm.
   const [deleteTracesAlert, setDeleteTracesAlert] = useState(null);
   // ...and the one about to lose all of its sights.
@@ -1699,6 +1916,8 @@ export default function Map() {
   // The record a just-completed trace left, to be shown expanded and selected
   // once the path's details open (read by the [selectedFeature] effect).
   const revealTraceRecordRef = useRef(null);
+  // A record whose pace chart opens with the panel (a shared trace link).
+  const revealTraceChartRef = useRef(null);
   // Sight visits added by the trace in progress: [{ sight, recId }]. A trace
   // that completes keeps them, a trace that is cancelled records nothing, so
   // they stay claimable until one or the other happens.
@@ -1932,6 +2151,9 @@ export default function Map() {
   const traceStartTimeRef = useRef(null);
   const tracePauseAccumulatedRef = useRef(0);
   const tracePauseStartRef = useRef(null);
+  // Where along the path the trace was, and when: [metres, moving seconds]
+  // every 10 m or so. Kept on the record as `samples`, for its pace chart.
+  const traceSamplesRef = useRef([]);
 
 
   const [exportAlert, setExportAlert] = useState(null); // { data, scope, baseName }
@@ -4900,6 +5122,16 @@ export default function Map() {
             passedPathCoordsRef.current = passedCoords;
             h.updatePassedPathLine(passedCoords, path.roadSnap);
             const passedDist = haversineDistance(passedCoords);
+            // A sample for the record's pace chart, every 10 m walked, timed
+            // in moving seconds (pauses left out, as the record's duration).
+            if (isTracingPathRef.current && traceStartTimeRef.current != null && !tracePauseStartRef.current) {
+              const samples = traceSamplesRef.current;
+              const last = samples[samples.length - 1];
+              if (!last || passedDist - last[0] >= 10) {
+                const movingS = (Date.now() - traceStartTimeRef.current - tracePauseAccumulatedRef.current) / 1000;
+                samples.push([Math.round(passedDist), Math.max(last ? last[1] : 0, Math.round(movingS))]);
+              }
+            }
             // Feed the live distance to the route notification (it ticks the
             // time itself).
             RecordingNotification.setStats({ slot: "route", distanceText: formatDistance(passedDist) }).catch(() => {});
@@ -6774,11 +7006,11 @@ export default function Map() {
       // With the Elevation row open the path keeps its plain orange look, and
       // the stretch picked on the chart is drawn blue over it (a layer of its
       // own).
-      if (!solo && !elevationOpen && map.getLayer(layerId)) {
+      if (!solo && !chartsOpen && map.getLayer(layerId)) {
         map.setPaintProperty(layerId, "line-width", 6);
         map.setPaintProperty(layerId, "line-opacity", 0.8);
       }
-      if (!solo && !elevationOpen) {
+      if (!solo && !chartsOpen) {
         path.vertices.forEach((v) => {
           const el = v.marker.getElement();
           el.classList.add("feature-glow");
@@ -6809,7 +7041,7 @@ export default function Map() {
           "feature-glow", "feature-glow-blue", "feature-glow-grey"));
       };
     }
-  }, [selectedFeature, sightActionsOpen, hoveredSight, detailsActionsOpen, elevationOpen]);
+  }, [selectedFeature, sightActionsOpen, hoveredSight, detailsActionsOpen, chartsOpen]);
 
   // Opening a feature that lives in a collection drills the list into that
   // collection, so the list behind the details panel shows the feature where it
@@ -6856,7 +7088,13 @@ export default function Map() {
     setSightsOpen(backFromOwnSight);
     const revealId = revealTraceRecordRef.current;
     revealTraceRecordRef.current = null;
-    if (revealId && selectedFeature?.type === "path" && selectedFeature.path?._traces?.some((r) => r.id === revealId)) {
+    // A shared trace opens with its chart showing; anything else arrives with
+    // every chart folded.
+    const chartId = revealTraceChartRef.current;
+    revealTraceChartRef.current = null;
+    setOpenTraceCharts(chartId ? new Set([chartId]) : new Set());
+    const revealTarget = selectedFeature?.type === "path" ? selectedFeature.path : selectedFeature?.marker;
+    if (revealId && revealTarget?._traces?.some((r) => r.id === revealId)) {
       setTracesOpen(true);
       setTraceActionsOpenId(revealId);
     } else {
@@ -7360,6 +7598,7 @@ export default function Map() {
         markers: data.markers,
         paths: data.paths,
         ...(data.collections ? { collections: data.collections } : {}),
+        ...(data.sharedTrace ? { sharedTrace: data.sharedTrace } : {}),
       });
       const params = new URLSearchParams(buildBaseParams());
       params.set("features_collection", docRef.id);
@@ -8700,7 +8939,24 @@ export default function Map() {
           if (result.pathCount > 0) parts.push(`${result.pathCount} path${result.pathCount > 1 ? "s" : ""}`);
           let msg = parts.length ? `Imported ${parts.join(", ")}.` : "Imported 0 features.";
           if (result.skipped > 0) msg += ` ${result.skipped} skipped.`;
+          // A shared tracing record comes with its feature, to be looked at:
+          // only when the link is OPENED, never when it is imported straight
+          // into the user's own features.
+          const shownTrace = data.sharedTrace && target !== "save" && !isEmbeddedRef.current
+            ? attachSharedTraces(data, beforeM, beforeP)
+            : null;
           finishLinkImport(beforeM, beforeP, msg, result.collections || []);
+          if (shownTrace) {
+            // After the features list has taken the panel: the shared
+            // feature opens instead, its tracing data unfolded, the record's
+            // chart showing.
+            setTimeout(() => {
+              revealTraceRecordRef.current = shownTrace.recId;
+              revealTraceChartRef.current = shownTrace.chart ? shownTrace.recId : null;
+              setOpenFeaturesList(false);
+              setSelectedFeature(shownTrace.feature);
+            }, 0);
+          }
           // The features are on the map now, so a page waiting on ready can
           // ask for one of them straight away.
           postEmbedReady();
@@ -9002,9 +9258,19 @@ export default function Map() {
 
   // Save to root: the source's direct contents move to the root, loose, and
   // the source itself goes.
+  // Tracing data that came with a shared link is only ever looked at: what
+  // is imported from an opened link keeps its features, never their records.
+  const stripOpenedTraces = (source) => {
+    const { markers, paths } = subtreeFeatures(source._id);
+    const strip = (f) => { delete f._traces; delete f._sharedTraces; };
+    markers.forEach(strip);
+    paths.forEach((p) => { strip(p); (p.sights || []).forEach(strip); });
+  };
+
   const importOpenedSourceToRoot = () => {
     const source = getOpenedSource();
     if (!source) return;
+    stripOpenedTraces(source);
     const markers = markersRef.current.filter((m) => !m._sightPath && m._collectionId === source._id);
     const paths = pathsRef.current.filter((p) => p._collectionId === source._id);
     const folders = collectionsRef.current.filter((c) => c._parentId === source._id);
@@ -9019,6 +9285,7 @@ export default function Map() {
   const importOpenedSourceToFolder = (name) => {
     const source = getOpenedSource();
     if (!source) return;
+    stripOpenedTraces(source);
     source.name = name;
     delete source._openedSource;
     finishOpenedSourceImport(`Imported to "${name}".`, { folders: [source] });
@@ -9472,6 +9739,7 @@ export default function Map() {
           ...(m._description ? { description: m._description } : {}),
           // Visits recorded at this marker, same shape a path's traces take.
           ...(m._traces?.length ? { traces: m._traces } : {}),
+          ...(m._sharedTraces ? { sharedTraces: true } : {}),
         };
         tagCollection(entry, m);
         savedMarkers.push(entry);
@@ -9506,6 +9774,7 @@ export default function Map() {
         if (p._hidden) pathData.hidden = true;
         if (p._description) pathData.description = p._description;
         if (p._traces?.length) pathData.traces = p._traces;
+        if (p._sharedTraces) pathData.sharedTraces = true;
         if (p._elevation && p._elevationKey) pathData.elevation = { ...p._elevation, key: p._elevationKey };
         if (p._pathRecordingMode) pathData.pathRecordingMode = p._pathRecordingMode;
         if (p.sights && p.sights.length > 0) {
@@ -9517,6 +9786,7 @@ export default function Map() {
             // A sight has no entry of its own, so its visits ride inside the
             // path's, like everything else about it.
             if (s._traces?.length) am.traces = s._traces;
+            if (s._sharedTraces) am.sharedTraces = true;
             return am;
           });
         }
@@ -9668,6 +9938,7 @@ export default function Map() {
         if (entry?.id) m._id = entry.id;
         if (entry?.hidden) m._hidden = true;
         if (entry?.traces?.length) m._traces = entry.traces;
+        if (entry?.sharedTraces) m._sharedTraces = true;
         if (entry?.description) m._description = entry.description;
         restoreCollection(m, entry);
       }
@@ -9682,6 +9953,7 @@ export default function Map() {
         // the path, so a stored one is dropped and the next save cleans it.
         // eslint-disable-next-line no-unused-vars
         if (entry?.traces?.length) p._traces = entry.traces.map(({ elevation, ...r }) => r);
+        if (entry?.sharedTraces) p._sharedTraces = true;
         if (entry?.pathRecordingMode) p._pathRecordingMode = entry.pathRecordingMode;
         if (entry?.elevation?.key && Array.isArray(entry.elevation.profile)) {
           const { key, ...elevation } = entry.elevation;
@@ -9693,6 +9965,7 @@ export default function Map() {
           for (let j = 0; j < Math.min(entry.sights.length, p.sights.length); j++) {
             if (entry.sights[j]?.hidden) p.sights[j]._hidden = true;
             if (entry.sights[j]?.traces?.length) p.sights[j]._traces = entry.sights[j].traces;
+            if (entry.sights[j]?.sharedTraces) p.sights[j]._sharedTraces = true;
             if (entry.sights[j]?.description) p.sights[j]._description = entry.sights[j].description;
           }
         }
@@ -9765,6 +10038,130 @@ export default function Map() {
       });
   }, [featuresVersion, elevOnlineTick, bumpFeaturesVersion]);
 
+  // Localhost only (the dev build): a browser records no traces, so the
+  // tracing rows, the gold ribbon and the pace charts would have nothing to
+  // show. Every finished path with no records gets three made-up traces in
+  // its own mode - slower uphill, a little uneven - with the visits they
+  // leave on its sights, and every marker with none two visits. Done once per
+  // feature (remembered across reloads), so deleting them keeps them gone.
+  useEffect(() => {
+    if (!import.meta.env.DEV || isEmbeddedRef.current) return;
+    const h = pathHelpersRef.current;
+    if (!h) return;
+    const DONE_KEY = "rontomap_dev_demo_traces";
+    let done;
+    try { done = new Set(JSON.parse(localStorage.getItem(DONE_KEY) || "[]")); } catch { done = new Set(); }
+    const source = getOpenedSource();
+    const opened = source ? new Set([...subtreeFeatures(source._id).markers, ...subtreeFeatures(source._id).paths]) : new Set();
+    const rand = (seedStr) => {
+      let a = 0;
+      for (let i = 0; i < seedStr.length; i++) a = (a * 31 + seedStr.charCodeAt(i)) | 0;
+      return () => {
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const DAY = 86400000;
+    const BASE_PACE = { foot: 11, bike: 3.2, car: 1.3 }; // min/km on the flat
+    let changed = false;
+    for (const p of pathsRef.current) {
+      if (!p.isFinished || !p._id || done.has(p._id) || p._traces?.length || p._sharedTraces || opened.has(p)) continue;
+      let line;
+      try { line = h.getRenderedLine(p); } catch { line = null; }
+      if (!line || line.length < 2) continue;
+      // Waits for the path's elevation while it can still come, so the
+      // made-up pace can follow the hills.
+      if (!p._elevation && navigator.onLine && !elevQueueRef.current.failed.has(elevationKey(line))) continue;
+      const cum = cumulativeDistances(line);
+      const total = cum[cum.length - 1];
+      if (total < 20) continue;
+      const prof = p._elevation?.profile || [];
+      const hAt = (d) => {
+        if (prof.length < 2) return 0;
+        if (d <= prof[0][0]) return prof[0][1];
+        for (let i = 1; i < prof.length; i++) {
+          if (d <= prof[i][0]) {
+            const [a, ha] = prof[i - 1];
+            const [b, hb] = prof[i];
+            return b === a ? hb : ha + ((d - a) / (b - a)) * (hb - ha);
+          }
+        }
+        return prof[prof.length - 1][1];
+      };
+      const mode = p.roadSnap || null;
+      const base = BASE_PACE[mode || "foot"];
+      const sightDs = (p.sights || []).map((s) => {
+        const ll = s.getLngLat();
+        const hit = h.closestPointOnLineWithIndex(line, [ll.lng, ll.lat]);
+        return distanceAtSegment(line, cum, hit.segmentIndex, hit.t);
+      });
+      const traces = [];
+      for (let k = 0; k < 3; k++) {
+        const rnd = rand(`${p._id}:${k}`);
+        const form = 0.85 + rnd() * 0.35; // how quick that day was
+        const startedAt = Date.now() - (3 - k) * 7 * DAY - Math.round(rnd() * 6 * 3600000);
+        const samples = [[0, 0]];
+        let t = 0;
+        let wobble = 0;
+        for (let d = 10; d < total + 10; d += 10) {
+          const dd = Math.min(d, total);
+          const step = dd - samples[samples.length - 1][0];
+          if (step <= 0) break;
+          const grade = ((hAt(dd) - hAt(dd - step)) / step) * 100;
+          wobble = wobble * 0.8 + (rnd() - 0.5) * 0.3;
+          const pace = base * form * (1 + Math.max(-0.25, Math.min(0.3, grade * 0.04)) + wobble);
+          t += (Math.max(base * 0.3, pace) * 60 * step) / 1000;
+          samples.push([Math.round(dd), Math.round(t)]);
+        }
+        const durationMs = Math.round(t * 1000);
+        // A stop or two along the way, up to four minutes in all.
+        const pauseMs = Math.round(rnd() * 4 * 60000);
+        const rec = {
+          id: generateFeatureId(),
+          name: formatDateYMD(new Date(startedAt)),
+          startedAt,
+          finishedAt: startedAt + durationMs + pauseMs,
+          durationMs,
+          ...(mode ? { mode } : {}),
+          samples: downsample(samples, 1500),
+        };
+        traces.push(rec);
+        // The visit each sight got as the trace went by it.
+        (p.sights || []).forEach((s, j) => {
+          const d = sightDs[j];
+          let at = 0;
+          for (let i = 1; i < samples.length; i++) {
+            if (samples[i][0] >= d) {
+              const [d0, t0] = samples[i - 1];
+              const [d1, t1] = samples[i];
+              at = d1 === d0 ? t1 : t0 + ((d - d0) / (d1 - d0)) * (t1 - t0);
+              break;
+            }
+          }
+          if (!s._traces) s._traces = [];
+          s._traces.push(makeVisitRecord(startedAt + Math.round(at * 1000)));
+        });
+      }
+      p._traces = traces;
+      done.add(p._id);
+      changed = true;
+    }
+    for (const m of markersRef.current) {
+      if (m._sightPath || !m._id || done.has(m._id) || m._traces?.length || m._sharedTraces || opened.has(m)) continue;
+      const rnd = rand(`${m._id}:visit`);
+      m._traces = [0, 1].map((k) => makeVisitRecord(Date.now() - (2 - k) * 5 * DAY - Math.round(rnd() * 8 * 3600000)));
+      done.add(m._id);
+      changed = true;
+    }
+    if (!changed) return;
+    try { localStorage.setItem(DONE_KEY, JSON.stringify([...done])); } catch { /* storage full or blocked */ }
+    persistSavedFeaturesRef.current?.();
+    bumpFeaturesVersion();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [featuresVersion]);
+
   // The blue dot on the map that stands for the chart's blue line. It lives
   // while the Elevation row is open, starts at the path's start, and is held
   // to the same line the profile was sampled from: dragged, it snaps to the
@@ -9823,7 +10220,16 @@ export default function Map() {
       });
   };
   const elevDotRef = useRef(null); // { marker, line, cum }
-  const elevDotPath = elevationOpen && selectedFeature?.type === "path" && selectedFeature.path._elevation
+  // Zooming any chart zooms them all, and the map's blue stretch with them. A
+  // blue line left outside the zoomed stretch would not show: it starts it.
+  const onChartRange = (r) => {
+    setElevRange(r);
+    if (r && (elevCursorD == null || elevCursorD < r[0] || elevCursorD > r[1])) setElevCursorD(r[0]);
+  };
+  // Lives while any chart of the path is open: its elevation, or one of its
+  // tracing records' pace.
+  const elevDotPath = selectedFeature?.type === "path"
+    && ((elevationOpen && selectedFeature.path._elevation) || openTraceCharts.size > 0)
     ? selectedFeature.path
     : null;
   useEffect(() => {
@@ -11779,6 +12185,99 @@ export default function Map() {
     if (url) shareOrCopy({ url, kind: "Link" });
   };
 
+  // A shared-trace link has just been drawn: its features are the ones not in
+  // beforeM / beforeP. Their records are put back on them, marked as shared
+  // (looked at, never edited, shared on or imported). Returns what to open.
+  const attachSharedTraces = (data, beforeM, beforeP) => {
+    const newPaths = pathsRef.current.filter((p) => !beforeP.has(p));
+    const newMarkers = markersRef.current.filter((m) => !beforeM.has(m));
+    const decode = (list) => (Array.isArray(list) ? list.map(traceFromShare).filter(Boolean) : []);
+    const { kind, recId } = data.sharedTrace || {};
+    let feature = null;
+    let rec = null;
+    if (kind === "marker") {
+      const m = newMarkers[0];
+      const t = decode(data.markers?.[0]?.traces);
+      if (m && t.length) {
+        m._traces = t;
+        m._sharedTraces = true;
+        feature = { type: "marker", marker: m };
+        rec = t.find((r) => r.id === recId) || t[0];
+      }
+    } else {
+      const p = newPaths[0];
+      const entry = data.paths?.[0];
+      if (p && entry) {
+        const t = decode(entry.traces);
+        if (t.length) {
+          p._traces = t;
+          p._sharedTraces = true;
+        }
+        (entry.sights || []).forEach((s, j) => {
+          const st = decode(s.traces);
+          const sm = p.sights?.[j];
+          if (sm && st.length) {
+            sm._traces = st;
+            sm._sharedTraces = true;
+          }
+        });
+        if (kind === "sight") {
+          const sm = p.sights?.[0];
+          if (sm?._traces?.length) {
+            feature = { type: "marker", marker: sm };
+            rec = sm._traces.find((r) => r.id === recId) || sm._traces[0];
+          }
+        } else if (t.length) {
+          feature = { type: "path", path: p };
+          rec = t.find((r) => r.id === recId) || t[0];
+        }
+      }
+    }
+    if (!feature || !rec) return null;
+    return { feature, recId: rec.id, chart: feature.type === "path" && rec.samples?.length >= 2 };
+  };
+
+  // One tracing record, shared by link: the feature it belongs to goes with
+  // it - a path with all its sights (and the visits they got on that trace),
+  // a marker, or a sight on its path - so the record has somewhere to be
+  // drawn. Whoever opens the link sees it, but cannot import it (see
+  // stripOpenedTraces).
+  const shareTraceRecord = async (target, rec) => {
+    if (!target || !rec) return;
+    let data;
+    let kind;
+    if (target.vertices) {
+      kind = "path";
+      data = collectPicks([target], () => true, target.name || "path").data;
+      const entry = data.paths[0];
+      if (!entry) return;
+      entry.traces = [traceForShare(rec)];
+      const sights = target.sights || [];
+      if (entry.sights && entry.sights.length === sights.length) {
+        // The visits the trace itself left on its sights, nothing older.
+        entry.sights.forEach((s, j) => {
+          const visits = (sights[j]._traces || []).filter((v) =>
+            v.startedAt >= rec.startedAt && v.startedAt <= (rec.finishedAt ?? rec.startedAt));
+          if (visits.length) s.traces = visits.map(traceForShare);
+        });
+      }
+    } else if (target._sightPath) {
+      kind = "sight";
+      data = collectPicks([target._sightPath], (s) => s === target, target._sightPath.name || "path").data;
+      const sightEntry = data.paths[0]?.sights?.[0];
+      if (!sightEntry) return;
+      sightEntry.traces = [traceForShare(rec)];
+    } else {
+      kind = "marker";
+      data = collectPicks([target], () => true, target._markerName || "marker").data;
+      if (!data.markers[0]) return;
+      data.markers[0].traces = [traceForShare(rec)];
+    }
+    data.sharedTrace = { kind, recId: rec.id };
+    const url = await uploadShareFeatures(data);
+    if (url) shareOrCopy({ url, kind: "Link" });
+  };
+
   const handleShareSelectionEmbed = async () => {
     const { data } = collectSelection();
     const url = await uploadShareFeatures(data);
@@ -13095,6 +13594,7 @@ export default function Map() {
         traceStartTimeRef.current = Date.now();
         tracePauseAccumulatedRef.current = 0;
         tracePauseStartRef.current = null;
+        traceSamplesRef.current = [[0, 0]];
       } else if (tracePauseStartRef.current) {
         tracePauseAccumulatedRef.current += Date.now() - tracePauseStartRef.current;
         tracePauseStartRef.current = null;
@@ -13463,15 +13963,26 @@ export default function Map() {
         (tracePauseStartRef.current ? finishedAt - tracePauseStartRef.current : 0);
       if (!path._traces) path._traces = [];
       recId = generateFeatureId();
+      const durationMs = Math.max(0, finishedAt - startedAt - paused);
+      // The samples end where the trace did: the path's end, at the full
+      // moving time. Measured on the line as traced, before the teardown
+      // puts the path's own snapping back.
+      const samples = traceSamplesRef.current.slice();
+      let total = null;
+      try { total = haversineDistance(pathHelpersRef.current.getRenderedLine(path)); } catch { total = null; }
+      const lastS = samples[samples.length - 1];
+      if (total != null && lastS && total > lastS[0]) samples.push([Math.round(total), Math.max(lastS[1], Math.round(durationMs / 1000))]);
+      traceSamplesRef.current = [];
       path._traces.push({
         id: recId,
         name: formatDateYMD(new Date(startedAt)),
         startedAt,
         finishedAt,
-        durationMs: Math.max(0, finishedAt - startedAt - paused),
+        durationMs,
         // How it was travelled: the trace's own snapping, read before the
         // teardown puts the path's back.
         ...(path.roadSnap ? { mode: path.roadSnap } : {}),
+        ...(samples.length >= 2 ? { samples: downsample(samples, 1500) } : {}),
       });
     }
     // Claimed BEFORE the teardown: endNavigation drops whatever is still
@@ -17201,7 +17712,7 @@ export default function Map() {
                       </div>
                     </div>
                     {elevationOpen && el && (
-                      <div className="panel-detail-elevation" style={{ paddingLeft: 28 }}>
+                      <div className="panel-detail-elevation">
                         <ElevationProfile
                           elevation={el}
                           isDark={idMapStyle === "rontomap_streets_dark"}
@@ -17210,13 +17721,9 @@ export default function Map() {
                           cursorD={elevCursorD}
                           onCursor={setElevCursorD}
                           range={elevRange}
-                          onRange={(r) => {
-                            setElevRange(r);
-                            // A blue line left outside the zoomed stretch
-                            // would not show on the chart: it starts it.
-                            if (r && (elevCursorD == null || elevCursorD < r[0] || elevCursorD > r[1])) setElevCursorD(r[0]);
-                          }}
+                          onRange={onChartRange}
                           onSelecting={setElevBrush}
+                          brushD={elevBrush}
                           forced={forcedRanges(selectedFeature.path)}
                           sights={sightMarks(selectedFeature.path)}
                         />
@@ -17248,7 +17755,7 @@ export default function Map() {
                     </div>
                     {/* Delete all shows only while the group is open: the
                         records it would delete are then in view. */}
-                    {tracesOpen && (
+                    {tracesOpen && !path._sharedTraces && (
                       <div className="panel-name-actions">
                         <ActionIconButton
                           label="Delete all tracing data"
@@ -17296,9 +17803,13 @@ export default function Map() {
                       : formatClock(rec.startedAt),
                     isSpan && rec.durationMs != null ? formatDuration(rec.durationMs / 1000) : null,
                   ].filter(Boolean).join(" \u00b7 ");
+                  const hasChart = selectedFeature.type === "path" && rec.samples?.length >= 2;
+                  const chartOpen = hasChart && openTraceCharts.has(rec.id);
+                  // A record that came with a shared link is only looked at.
+                  const readOnly = !!selectedTarget._sharedTraces;
                   return (
+                    <Fragment key={rec.id}>
                     <div
-                      key={rec.id}
                       className={`panel-list-item panel-trace-record${traceActionsOpenId === rec.id ? " panel-list-item-active" : ""}`}
                       // Indented under the tracing row that reveals it.
                       style={{ paddingLeft: 28 }}
@@ -17307,6 +17818,25 @@ export default function Map() {
                       {...detailRowHover(rec.id)}
                       onContextMenu={(e) => e.preventDefault()}
                     >
+                      {/* The arrow opens the record's pace chart; only a
+                          trace that kept its samples has one. */}
+                      {hasChart && (
+                        <button
+                          type="button"
+                          className="trace-chart-arrow"
+                          aria-label={chartOpen ? "Hide pace chart" : "Show pace chart"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenTraceCharts((cur) => {
+                              const next = new Set(cur);
+                              if (next.has(rec.id)) next.delete(rec.id); else next.add(rec.id);
+                              return next;
+                            });
+                          }}
+                        >
+                          <IonIcon icon={chartOpen ? chevronUpOutline : chevronDownOutline} />
+                        </button>
+                      )}
                       {/* The fastest trace's ribbon is gold. */}
                       <IonIcon
                         icon={rec.id === bestId ? ribbon : ribbonOutline}
@@ -17316,7 +17846,7 @@ export default function Map() {
                         <span className="panel-list-name">{name}</span>
                         <span className="panel-list-info">{info}</span>
                       </div>
-                      {(traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
+                      {!readOnly && (traceActionsOpenId === rec.id || hoveredDetailRow === rec.id) && (
                         <div className="panel-name-actions">
                           <ActionIconButton
                             label="Set name to tracing record"
@@ -17334,9 +17864,34 @@ export default function Map() {
                           >
                             <IonIcon icon={trashOutline} />
                           </ActionIconButton>
+                          <ActionIconButton
+                            label="Share tracing record"
+                            onClick={(e) => { e.stopPropagation(); shareTraceRecord(selectedTarget, rec); }}
+                          >
+                            <IonIcon icon={shareSocialOutline} />
+                          </ActionIconButton>
                         </div>
                       )}
                     </div>
+                    {chartOpen && (
+                      <div className="panel-detail-elevation panel-trace-chart">
+                        <TraceChart
+                          rec={rec}
+                          isDark={idMapStyle === "rontomap_streets_dark"}
+                          formatDistance={formatDistance}
+                          imperial={units === "imperial"}
+                          cursorD={elevCursorD}
+                          onCursor={setElevCursorD}
+                          range={elevRange}
+                          onRange={onChartRange}
+                          onSelecting={setElevBrush}
+                          brushD={elevBrush}
+                          xAxis={traceXAxis[rec.id] || "distance"}
+                          onXAxis={(a) => setTraceXAxis((cur) => ({ ...cur, [rec.id]: a }))}
+                        />
+                      </div>
+                    )}
+                    </Fragment>
                   );
                 });
               })()}

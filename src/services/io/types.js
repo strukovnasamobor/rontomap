@@ -61,6 +61,10 @@
  * @property {number} startedAt - epoch ms
  * @property {number} finishedAt - epoch ms
  * @property {number} durationMs
+ * @property {"foot"|"bike"|"car"} [mode] - how the path was snapped when traced
+ * @property {Array<[number, number]>} [samples] - [metres along the path, moving
+ *   seconds] about every 10 m, for the record's pace chart. A shared trace link
+ *   carries them flat, as samplesFlat (Firestore holds no nested arrays)
  */
 
 /**

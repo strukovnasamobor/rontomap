@@ -1131,6 +1131,79 @@ textarea.rename-modal-input {
   background: rgba(0, 145, 255, 0.1);
 }
 
+/* The arrow before a tracing record's ribbon: opens its pace chart. */
+.trace-chart-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin: 0 2px 0 -6px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+.trace-chart-arrow:hover {
+  background: rgba(128, 128, 128, 0.15);
+}
+
+/* Under a pace chart: the x-axis toggle, and Reset to its right once zoomed. */
+.trace-chart-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -4px 0 8px;
+}
+.trace-chart-controls .elevation-reset {
+  margin: 0;
+}
+
+/* Distance | Time: what a pace chart's x-axis is. The chosen one is marked
+   by an orange dot before it; the other shows an empty ring. */
+.trace-chart-xaxis {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+}
+.trace-chart-xaxis button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.trace-chart-xaxis button::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #ff8800;
+  box-sizing: border-box;
+}
+.trace-chart-xaxis button:hover {
+  opacity: 1;
+}
+.trace-chart-xaxis button.active {
+  opacity: 1;
+  font-weight: 600;
+}
+.trace-chart-xaxis button.active::before {
+  background: #ff8800;
+}
+
 .filter-modal-dark .keep-modal-danger {
   color: #ff6b6b;
 }
