@@ -19,223 +19,221 @@ NEW VERSIONS
 - test PWA (Desk., And. i iOS) on portrait and landscape
 - test Android on portrait and landscape
 
-FUNCTIONALITIES
-https://docs.google.com/spreadsheets/d/1no5W-1mDotm4eKghzjjsqetgft5C3l7uLmeSO7iH2jw/edit
-- master list of every functionality, dialog and possible click (for testing)
-  A. MAP CONTROLS
-    1. Search - click input
-    2. Search - open and type
-    3. Search - click result
-    4. Zoom in
-    5. Zoom out
-    6. Reset to north (compass)
-    7. Reset bearing
-    8. Track location
-    9. Track bearing
-    10. Stop tracking
-    11. Change map style
-    12. Change units (click scale bar)
-    13. About
-    14. About - Source
-    15. About - Support
-    16. About - Close
-    17. Open in RontoMap (logo, embedded only)
-    18. Toast - dismiss (X / swipe)
-    19. Toast - Undo (after delete, duplicate, import)
-  B. MAP GESTURES
-    20. Single click on map - open feature list panel
-    21. Double click on map - full screen
-    22. Right click / long press on map - context menu
-    23. Drag map (pan)
-    24. Pinch / scroll zoom
-    25. Rotate map
-    26. Tilt map (pitch)
-    27. Click marker/sight/path on map
-    28. (non-touch) Hover marker/sight/path on map
-    29. Drag marker/sight on map
-    30. Drag marker onto path - "Attach to path" dialog (Yes / No)
-  C. CONTEXT MENU
-    31. Center here
-    32. Fly here
-    33. Navigate here
-    34. Add marker here
-    35. Add sight here (only on a path)
-    36. Create path here
-    37. Record path (hidden while recording)
-  D. FEATURE LIST
-    38. Add
-    39. Add - New marker
-    40. Add - New path
-    41. Add - Record path
-    42. Add - Import features from file
-    43. Add - Import features by link - "Import by link" dialog
-    44. Add - New collection - "Folder name" dialog
-    45. Add - Close
-    46. Sort by distance (nearest / farthest)
-    47. Sort by name (A-Z / Z-A)
-    48. Share listed features
-    49. Share - Copy link to listed features
-    50. Share - Copy embed code for listed features
-    51. Share - Export listed features to file (-> export dialogs, L)
-    52. Share - Cancel
-    53. Offline maps
-    54. Filter
-    55. Filter - Markers / Sights / Paths / Collections / Hidden / Unhidden
-    56. Back to collection (up one collection)
-    57. Click marker/sight/path/collection
-    58. (touch) Show actions (three dots) on marker/sight/path
-    59. (touch) Unhide icon on hidden item
-    60. (non-touch) Hover marker/sight/path
-    61. Long press / right click on item
-    62. Side action - Detach sight
-    63. Side action - Edit path
-    64. Side action - Set name
-    65. Side action - Duplicate
-    66. Side action - Delete (collection with content -> "Delete collection" dialog)
-    67. Side action - Hide/unhide
-    68. Side action - Select (enters selection mode)
-  E. SELECTION MODE
-    69. Save
-    70. Save - Move selection to ...
-    71. Save - Copy selection to ...
-    72. Save - Cancel
-    73. Sort by distance
-    74. Sort by name
-    75. Share selected features
-    76. Share - Copy link to selection
-    77. Share - Copy embed code for selection
-    78. Share - Export selection to file
-    79. Share - Close
-    80. Select all / Deselect all
-    81. Delete selected (collection with content -> "Delete selected" dialog)
-    82. Filter
-    83. Close
-    84. Side action - Select item
-    85. Side action - Deselect item
-    86. (touch) Click marker/sight/path
-    87. (touch) Click collection
-    88. (non-touch) Hover marker/sight/path
-    89. (non-touch) Hover collection
-    90. (non-touch) Click marker/sight/path
-    91. (non-touch) Click collection
-  F. IMPORT MODE (opened link or file)
-    92. Import
-    93. Import - Save to root
-    94. Import - Save in folder
-    95. Import - Discard
-    96. Import - Cancel
-    97. Sort by distance
-    98. Sort by name
-    99. Share
-    100. Share - Copy link to listed features
-    101. Share - Copy embed code for listed features
-    102. Share - Export listed features to file
-    103. Share - Close
-    104. Offline maps
-    105. Filter
-    106. Close
-    107. Click marker/sight/path/collection
-    108. (touch) Show actions on marker/sight/path
-    109. (touch) Unhide icon on hidden item
-    110. (non-touch) Hover marker/sight/path
-    111. Side action - Hide/unhide
-  G. FEATURE DETAILS (marker / sight / path)
-    112. Center to feature
-    113. Fly to feature
-    114. Navigate to marker / Navigate to path start
-    115. Share feature
-    116. Share - Copy link
-    117. Share - Copy embed code
-    118. Share - Export to file
-    119. Trace marker/sight
-    120. Trace path
-    121. Filter
-    122. Back to collection
-    123. (touch) Click feature
-    124. (non-touch) Click feature
-    125. Side action - Detach sight (sight)
-    126. Side action - Edit path (path)
-    127. Side action - Set name
-    128. Side action - Duplicate
-    129. Side action - Delete
-    130. Side action - Hide/unhide
-    131. Description - Set description ("Description" dialog)
-  H. PATH DETAILS - EXTRA SECTIONS
-    132. Elevation - view graph (ascent / descent / lowest / highest)
-    133. Elevation - drag / swipe on graph
-    134. Sights - list
-    135. Sights - Delete all sights ("Delete all sights" dialog)
-    136. Sights - Hide/unhide all sights
-    137. Sight row - click / hover (as in feature list)
-    138. Sight row - Set name
-    139. Sight row - Duplicate
-    140. Sight row - Delete
-    141. Tracing data - list
-    142. Tracing data - Delete all tracing data ("Delete all tracing data" dialog)
-    143. Tracing record - Set name
-    144. Tracing record - Delete ("Delete tracing record" dialog)
-  I. PATH CREATING / EDITING
-    145. Click map to add vertex
-    146. Drag vertex
-    147. Drag midpoint to insert vertex
-    148. Undo
-    149. Redo
-    150. Cancel - "Cancel path editing" dialog (Discard changes)
-    151. Done (needs at least 2 points)
-    152. Snap - Free / Foot / Bike / Car
-    153. Snap - Force toggle
-    154. "Circular path" dialog (Yes / No)
-    155. Edit path that has tracing data - "Continue and delete records data" dialog
-    156. Start bearing tracking while editing - "Start bearing tracking" dialog (OK)
-  J. ROUTE NAVIGATION / TRACING
-    157. Navigate here / to feature - route preview
-    158. Route - snap Free / Foot / Bike / Car / Force
-    159. Route - Undo / Redo
-    160. Route - Start
-    161. Route - Resume (after pause)
-    162. Route - Cancel
-    163. Route info bar (distance / time / "GPS lost")
-    164. Path tracing - run
-    165. "Tracing stopped" dialog (mock location detected)
-    166. "Tracing is not recorded here" dialog (web; Continue / Cancel)
-  K. PATH RECORDING
-    167. Start recording
-    168. Pause recording
-    169. Resume recording
-    170. Stop recording - "Stop recording" dialog (Stop / Cancel)
-    171. Show/hide recording path (eye)
-  L. EXPORT DIALOGS (used by every "export to file")
-    172. "Export format" - RontoJSON / GeoJSON / GPX / KML / FIT
-    173. "Sights will be left out" - Export / Cancel
-  M. OFFLINE MAPS
-    174. Add region
-    175. Add region - Cancel
-    176. Add region - Download
-    177. Add region - Download - Stop download
-    178. Sort by distance
-    179. Sort by name
-    180. Sort by date
-    181. Update all
-    182. Update all - Stop download (region)
-    183. Update all - Remove from queue (region)
-    184. Delete all - "Delete all" dialog
-    185. Filter
-    186. Close
-    187. Region - Rename region ("Rename offline map" dialog)
-    188. Region - Update region
-    189. Region - Download region (not yet downloaded)
-    190. Region - Delete region ("Delete offline map?" dialog)
-    191. Region - Hide/unhide
-    192. Base map - Update base map
-    193. Base map - Stop downloading
-    194. Base map - Delete base map ("Delete base map?" dialog)
-    195. Click offline region (list or map)
-    196. (non-touch) Hover offline region (list or map)
-    197. Routing data - Search
-    198. Routing data - Download
-    199. Routing data - Stop download
-    200. Routing data - Update
-    201. Routing data - Delete
+LIST OF FUNCTIONALITIES, DIALOGS AND POSSIBLE CLICKS
+A. MAP CONTROLS
+  1. Search - click input
+  2. Search - open and type
+  3. Search - click result
+  4. Zoom in
+  5. Zoom out
+  6. Reset to north (compass)
+  7. Reset bearing
+  8. Track location
+  9. Track bearing
+  10. Stop tracking
+  11. Change map style
+  12. Change units (click scale bar)
+  13. About
+  14. About - Source
+  15. About - Support
+  16. About - Close
+  17. Open in RontoMap (logo, embedded only)
+  18. Toast - dismiss (X / swipe)
+  19. Toast - Undo (after delete, duplicate, import)
+B. MAP GESTURES
+  20. Single click on map - open feature list panel
+  21. Double click on map - full screen
+  22. Right click / long press on map - context menu
+  23. Drag map (pan)
+  24. Pinch / scroll zoom
+  25. Rotate map
+  26. Tilt map (pitch)
+  27. Click marker/sight/path on map
+  28. (non-touch) Hover marker/sight/path on map
+  29. Drag marker/sight on map
+  30. Drag marker onto path - "Attach to path" dialog (Yes / No)
+C. CONTEXT MENU
+  31. Center here
+  32. Fly here
+  33. Navigate here
+  34. Add marker here
+  35. Add sight here (only on a path)
+  36. Create path here
+  37. Record path (hidden while recording)
+D. FEATURE LIST
+  38. Add
+  39. Add - New marker
+  40. Add - New path
+  41. Add - Record path
+  42. Add - Import features from file
+  43. Add - Import features by link - "Import by link" dialog
+  44. Add - New collection - "Folder name" dialog
+  45. Add - Close
+  46. Sort by distance (nearest / farthest)
+  47. Sort by name (A-Z / Z-A)
+  48. Share listed features
+  49. Share - Copy link to listed features
+  50. Share - Copy embed code for listed features
+  51. Share - Export listed features to file (-> export dialogs, L)
+  52. Share - Cancel
+  53. Offline maps
+  54. Filter
+  55. Filter - Markers / Sights / Paths / Collections / Hidden / Unhidden
+  56. Back to collection (up one collection)
+  57. Click marker/sight/path/collection
+  58. (touch) Show actions (three dots) on marker/sight/path
+  59. (touch) Unhide icon on hidden item
+  60. (non-touch) Hover marker/sight/path
+  61. Long press / right click on item
+  62. Side action - Detach sight
+  63. Side action - Edit path
+  64. Side action - Set name
+  65. Side action - Duplicate
+  66. Side action - Delete (collection with content -> "Delete collection" dialog)
+  67. Side action - Hide/unhide
+  68. Side action - Select (enters selection mode)
+E. SELECTION MODE
+  69. Save
+  70. Save - Move selection to ...
+  71. Save - Copy selection to ...
+  72. Save - Cancel
+  73. Sort by distance
+  74. Sort by name
+  75. Share selected features
+  76. Share - Copy link to selection
+  77. Share - Copy embed code for selection
+  78. Share - Export selection to file
+  79. Share - Close
+  80. Select all / Deselect all
+  81. Delete selected (collection with content -> "Delete selected" dialog)
+  82. Filter
+  83. Close
+  84. Side action - Select item
+  85. Side action - Deselect item
+  86. (touch) Click marker/sight/path
+  87. (touch) Click collection
+  88. (non-touch) Hover marker/sight/path
+  89. (non-touch) Hover collection
+  90. (non-touch) Click marker/sight/path
+  91. (non-touch) Click collection
+F. IMPORT MODE (opened link or file)
+  92. Import
+  93. Import - Save to root
+  94. Import - Save in folder
+  95. Import - Discard
+  96. Import - Cancel
+  97. Sort by distance
+  98. Sort by name
+  99. Share
+  100. Share - Copy link to listed features
+  101. Share - Copy embed code for listed features
+  102. Share - Export listed features to file
+  103. Share - Close
+  104. Offline maps
+  105. Filter
+  106. Close
+  107. Click marker/sight/path/collection
+  108. (touch) Show actions on marker/sight/path
+  109. (touch) Unhide icon on hidden item
+  110. (non-touch) Hover marker/sight/path
+  111. Side action - Hide/unhide
+G. FEATURE DETAILS (marker / sight / path)
+  112. Center to feature
+  113. Fly to feature
+  114. Navigate to marker / Navigate to path start
+  115. Share feature
+  116. Share - Copy link
+  117. Share - Copy embed code
+  118. Share - Export to file
+  119. Trace marker/sight
+  120. Trace path
+  121. Filter
+  122. Back to collection
+  123. (touch) Click feature
+  124. (non-touch) Click feature
+  125. Side action - Detach sight (sight)
+  126. Side action - Edit path (path)
+  127. Side action - Set name
+  128. Side action - Duplicate
+  129. Side action - Delete
+  130. Side action - Hide/unhide
+  131. Description - Set description ("Description" dialog)
+H. PATH DETAILS - EXTRA SECTIONS
+  132. Elevation - view graph (ascent / descent / lowest / highest)
+  133. Elevation - drag / swipe on graph
+  134. Sights - list
+  135. Sights - Delete all sights ("Delete all sights" dialog)
+  136. Sights - Hide/unhide all sights
+  137. Sight row - click / hover (as in feature list)
+  138. Sight row - Set name
+  139. Sight row - Duplicate
+  140. Sight row - Delete
+  141. Tracing data - list
+  142. Tracing data - Delete all tracing data ("Delete all tracing data" dialog)
+  143. Tracing record - Set name
+  144. Tracing record - Delete ("Delete tracing record" dialog)
+I. PATH CREATING / EDITING
+  145. Click map to add vertex
+  146. Drag vertex
+  147. Drag midpoint to insert vertex
+  148. Undo
+  149. Redo
+  150. Cancel - "Cancel path editing" dialog (Discard changes)
+  151. Done (needs at least 2 points)
+  152. Snap - Free / Foot / Bike / Car
+  153. Snap - Force toggle
+  154. "Circular path" dialog (Yes / No)
+  155. Edit path that has tracing data - "Continue and delete records data" dialog
+  156. Start bearing tracking while editing - "Start bearing tracking" dialog (OK)
+J. ROUTE NAVIGATION / TRACING
+  157. Navigate here / to feature - route preview
+  158. Route - snap Free / Foot / Bike / Car / Force
+  159. Route - Undo / Redo
+  160. Route - Start
+  161. Route - Resume (after pause)
+  162. Route - Cancel
+  163. Route info bar (distance / time / "GPS lost")
+  164. Path tracing - run
+  165. "Tracing stopped" dialog (mock location detected)
+  166. "Tracing is not recorded here" dialog (web; Continue / Cancel)
+K. PATH RECORDING
+  167. Start recording
+  168. Pause recording
+  169. Resume recording
+  170. Stop recording - "Stop recording" dialog (Stop / Cancel)
+  171. Show/hide recording path (eye)
+L. EXPORT DIALOGS (used by every "export to file")
+  172. "Export format" - RontoJSON / GeoJSON / GPX / KML / FIT
+  173. "Sights will be left out" - Export / Cancel
+M. OFFLINE MAPS
+  174. Add region
+  175. Add region - Cancel
+  176. Add region - Download
+  177. Add region - Download - Stop download
+  178. Sort by distance
+  179. Sort by name
+  180. Sort by date
+  181. Update all
+  182. Update all - Stop download (region)
+  183. Update all - Remove from queue (region)
+  184. Delete all - "Delete all" dialog
+  185. Filter
+  186. Close
+  187. Region - Rename region ("Rename offline map" dialog)
+  188. Region - Update region
+  189. Region - Download region (not yet downloaded)
+  190. Region - Delete region ("Delete offline map?" dialog)
+  191. Region - Hide/unhide
+  192. Base map - Update base map
+  193. Base map - Stop downloading
+  194. Base map - Delete base map ("Delete base map?" dialog)
+  195. Click offline region (list or map)
+  196. (non-touch) Hover offline region (list or map)
+  197. Routing data - Search
+  198. Routing data - Download
+  199. Routing data - Stop download
+  200. Routing data - Update
+  201. Routing data - Delete
 
 TERMINOLOGY
 - Features - set of markers and paths on a map
