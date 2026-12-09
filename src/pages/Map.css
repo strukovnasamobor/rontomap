@@ -1164,6 +1164,10 @@ textarea.rename-modal-input {
 .trace-chart-controls .elevation-reset {
   margin: 0;
 }
+.trace-reset-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
 
 /* Distance | Time: what a pace chart's x-axis is. The chosen one is marked
    by an orange dot before it; the other shows an empty ring. */

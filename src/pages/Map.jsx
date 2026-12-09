@@ -35,7 +35,8 @@ import {
   earthOutline,
   shareSocialOutline,
   filterOutline,
-  timeOutline,
+  calendarNumberOutline,
+  stopwatchOutline,
   createOutline,
   pencilOutline,
   walkOutline,
@@ -1341,11 +1342,17 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
             </button>
           ))}
         </div>
-        {range && (
-          <button type="button" className="elevation-reset" onClick={(e) => { e.stopPropagation(); onRange?.(null); }}>
-            Reset to whole path
-          </button>
-        )}
+        {/* Always in the row, only hidden while there is nothing to reset,
+            so Distance and Time stay where they are when it appears. */}
+        <button
+          type="button"
+          className={`elevation-reset${range ? "" : " trace-reset-hidden"}`}
+          aria-hidden={!range}
+          tabIndex={range ? 0 : -1}
+          onClick={(e) => { e.stopPropagation(); if (range) onRange?.(null); }}
+        >
+          Reset
+        </button>
       </div>
       <div className="elevation-stats">
         <div><span>Total time</span><strong>{totalS != null ? formatClockSpan(totalS) : "-"}</strong></div>
@@ -1746,6 +1753,9 @@ export default function Map() {
   // from one of its sights can be told from arriving at it.
   const prevSelectedFeatureRef = useRef(null);
   const [tracesOpen, setTracesOpen] = useState(false);
+  // How tracing records are listed: "date", "name" or "time" (how long it
+  // took), and the direction. Newest first to begin with.
+  const [traceSort, setTraceSort] = useState("date-desc");
   // The tracing records whose pace chart is open, by id, and the x-axis each
   // one is drawn against ("distance", the default, or "time").
   const [openTraceCharts, setOpenTraceCharts] = useState(() => new Set());
@@ -11884,6 +11894,11 @@ export default function Map() {
 
   const rowLongPressProps = (ref) => ({
     onPointerDown: (e) => {
+      // A long press on a touch screen often ends with no click at all, so
+      // the swallow it armed for its own click would otherwise eat the next
+      // tap - on any row - and the first tick after entering the mode would
+      // take two. A new press starts clean.
+      rowPressRef.current.fired = false;
       noteRowPointer(e);
       cancelRowPress();
       // A mouse has the right click instead - see onContextMenu below.
@@ -12237,13 +12252,18 @@ export default function Map() {
     return { feature, recId: rec.id, chart: feature.type === "path" && rec.samples?.length >= 2 };
   };
 
-  // One tracing record, shared by link: the feature it belongs to goes with
-  // it - a path with all its sights (and the visits they got on that trace),
-  // a marker, or a sight on its path - so the record has somewhere to be
-  // drawn. Whoever opens the link sees it, but cannot import it (see
+  // Tracing data shared by link: one record (rec), or all of a feature's
+  // records (rec null). The feature they belong to goes with them - a path
+  // with all its sights (and the visits they got on the shared traces), a
+  // marker, or a sight on its path - so the records have somewhere to be
+  // drawn. Whoever opens the link sees them, but cannot import them (see
   // stripOpenedTraces).
-  const shareTraceRecord = async (target, rec) => {
-    if (!target || !rec) return;
+  const shareTraceRecord = async (target, rec = null) => {
+    if (!target) return;
+    const recs = rec ? [rec] : (target._traces || []);
+    if (!recs.length) return;
+    // The record the link opens on: the one shared, or the newest of all.
+    const lead = rec || recs.reduce((m, r) => (r.startedAt > m.startedAt ? r : m), recs[0]);
     let data;
     let kind;
     if (target.vertices) {
@@ -12251,29 +12271,30 @@ export default function Map() {
       data = collectPicks([target], () => true, target.name || "path").data;
       const entry = data.paths[0];
       if (!entry) return;
-      entry.traces = [traceForShare(rec)];
+      entry.traces = recs.map(traceForShare);
       const sights = target.sights || [];
       if (entry.sights && entry.sights.length === sights.length) {
-        // The visits the trace itself left on its sights, nothing older.
-        entry.sights.forEach((s, j) => {
-          const visits = (sights[j]._traces || []).filter((v) =>
-            v.startedAt >= rec.startedAt && v.startedAt <= (rec.finishedAt ?? rec.startedAt));
-          if (visits.length) s.traces = visits.map(traceForShare);
+        // With one trace, only the visits it left on the sights; with all,
+        // every visit they have.
+        const during = (v) => !rec || (v.startedAt >= rec.startedAt && v.startedAt <= (rec.finishedAt ?? rec.startedAt));
+        entry.sights.forEach((sEntry, j) => {
+          const visits = (sights[j]._traces || []).filter(during);
+          if (visits.length) sEntry.traces = visits.map(traceForShare);
         });
       }
     } else if (target._sightPath) {
       kind = "sight";
-      data = collectPicks([target._sightPath], (s) => s === target, target._sightPath.name || "path").data;
+      data = collectPicks([target._sightPath], (sm) => sm === target, target._sightPath.name || "path").data;
       const sightEntry = data.paths[0]?.sights?.[0];
       if (!sightEntry) return;
-      sightEntry.traces = [traceForShare(rec)];
+      sightEntry.traces = recs.map(traceForShare);
     } else {
       kind = "marker";
       data = collectPicks([target], () => true, target._markerName || "marker").data;
       if (!data.markers[0]) return;
-      data.markers[0].traces = [traceForShare(rec)];
+      data.markers[0].traces = recs.map(traceForShare);
     }
-    data.sharedTrace = { kind, recId: rec.id };
+    data.sharedTrace = { kind, recId: lead.id };
     const url = await uploadShareFeatures(data);
     if (url) shareOrCopy({ url, kind: "Link" });
   };
@@ -17018,7 +17039,7 @@ export default function Map() {
                 {offSortField === "name" && <IonIcon icon={offSortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
               <ActionIconButton label={`Sort by date${offSortField === "date" ? (offSortDir === "asc" ? " (oldest)" : " (newest)") : ""}`} onClick={() => toggleOfflineSort("date")}>
-                <IonIcon icon={timeOutline} />
+                <IonIcon icon={calendarNumberOutline} />
                 {offSortField === "date" && <IonIcon icon={offSortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />}
               </ActionIconButton>
               <ActionIconButton
@@ -17047,7 +17068,7 @@ export default function Map() {
               </ActionIconButton>
               {/* No Filter here: while this panel is open the features are off
                   the map, and the regions are all there is to see. */}
-              <ActionIconButton label="Close" onClick={() => setShowOfflineMapsPanel(false)}>
+              <ActionIconButton label="Close" onClick={() => { setShowOfflineMapsPanel(false); setOpenFeaturesList(true); }}>
                 <IonIcon icon={closeOutline} />
               </ActionIconButton>
             </div>
@@ -17755,16 +17776,65 @@ export default function Map() {
                     </div>
                     {/* Delete all shows only while the group is open: the
                         records it would delete are then in view. */}
-                    {tracesOpen && !path._sharedTraces && (
-                      <div className="panel-name-actions">
-                        <ActionIconButton
-                          label="Delete all tracing data"
-                          onClick={(e) => { e.stopPropagation(); setDeleteTracesAlert(path); }}
-                        >
-                          <IonIcon icon={trashOutline} />
-                        </ActionIconButton>
-                      </div>
-                    )}
+                    {tracesOpen && (() => {
+                      const [sortField, sortDir] = traceSort.split("-");
+                      // A new field starts the way it reads best: newest
+                      // first by date, A-Z by name, fastest by time.
+                      const sortBy = (e, field) => {
+                        e.stopPropagation();
+                        setTraceSort((cur) => {
+                          const [f, d] = cur.split("-");
+                          if (f === field) return `${field}-${d === "asc" ? "desc" : "asc"}`;
+                          return `${field}-${field === "date" ? "desc" : "asc"}`;
+                        });
+                      };
+                      const dirIcon = (field) => sortField === field && (
+                        <IonIcon icon={sortDir === "asc" ? chevronUpOutline : chevronDownOutline} className="sort-dir-icon" />
+                      );
+                      return (
+                        <div className="panel-name-actions">
+                          <ActionIconButton
+                            label={`Sort by time${sortField === "time" ? (sortDir === "asc" ? " (fastest)" : " (slowest)") : ""}`}
+                            onClick={(e) => sortBy(e, "time")}
+                          >
+                            <IonIcon icon={stopwatchOutline} />
+                            {dirIcon("time")}
+                          </ActionIconButton>
+                          <ActionIconButton
+                            label={`Sort by name${sortField === "name" ? (sortDir === "asc" ? " (A-Z)" : " (Z-A)") : ""}`}
+                            onClick={(e) => sortBy(e, "name")}
+                          >
+                            <IonIcon icon={textOutline} />
+                            {dirIcon("name")}
+                          </ActionIconButton>
+                          <ActionIconButton
+                            label={`Sort by date${sortField === "date" ? (sortDir === "asc" ? " (oldest)" : " (newest)") : ""}`}
+                            onClick={(e) => sortBy(e, "date")}
+                          >
+                            <IonIcon icon={calendarNumberOutline} />
+                            {dirIcon("date")}
+                          </ActionIconButton>
+                          {/* Shared records are only looked at: neither
+                              deleted nor shared on. */}
+                          {!path._sharedTraces && (
+                            <>
+                              <ActionIconButton
+                                label="Delete all tracing data"
+                                onClick={(e) => { e.stopPropagation(); setDeleteTracesAlert(path); }}
+                              >
+                                <IonIcon icon={trashOutline} />
+                              </ActionIconButton>
+                              <ActionIconButton
+                                label="Share all tracing data"
+                                onClick={(e) => { e.stopPropagation(); shareTraceRecord(path); }}
+                              >
+                                <IonIcon icon={shareSocialOutline} />
+                              </ActionIconButton>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })()}
@@ -17785,7 +17855,25 @@ export default function Map() {
                     }
                   }
                 }
-                return (selectedTarget?._traces || []).map((rec) => {
+                // Listed in the chosen order; what is stored keeps its own.
+                const [sortField, sortDir] = traceSort.split("-");
+                const sign = sortDir === "asc" ? 1 : -1;
+                const nameOf = (r) => r.name || formatDateYMD(new Date(r.startedAt));
+                const listed = [...(selectedTarget?._traces || [])].sort((a, b) => {
+                  if (sortField === "name") return sign * nameOf(a).localeCompare(nameOf(b));
+                  if (sortField === "time") {
+                    // A visit took no time: always after the traces, newest first.
+                    const ta = a.durationMs;
+                    const tb = b.durationMs;
+                    if (ta == null || tb == null) {
+                      if (ta == null && tb == null) return b.startedAt - a.startedAt;
+                      return ta == null ? 1 : -1;
+                    }
+                    return sign * (ta - tb);
+                  }
+                  return sign * (a.startedAt - b.startedAt);
+                });
+                return listed.map((rec) => {
                   // Records made before names existed have none, so the date is
                   // derived rather than assumed.
                   const dateName = formatDateYMD(new Date(rec.startedAt));
