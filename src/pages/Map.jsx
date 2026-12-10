@@ -1,6 +1,7 @@
 import "./Map.css";
 import PageFixedLayout from "../components/PageFixedLayout";
 import Fullscreen from "../plugins/Fullscreen";
+import ExternalBrowser from "../plugins/ExternalBrowser";
 import OfflineRouting from "../plugins/OfflineRouting";
 import TileDownload from "../plugins/TileDownload";
 import RecordingNotification from "../plugins/RecordingNotification";
@@ -15590,7 +15591,13 @@ export default function Map() {
           ...(Capacitor.isNativePlatform()
             ? [{
                 text: "Open Web App",
-                handler: () => { window.open("https://rontomap.web.app", "_blank"); },
+                // Not window.open: rontomap.web.app is this app's own App
+                // Link, so that would only open the app again. The plugin
+                // hands it to the browser by name.
+                handler: () => {
+                  ExternalBrowser.open({ url: "https://rontomap.web.app" })
+                    .catch(() => window.open("https://rontomap.web.app", "_blank"));
+                },
               }]
             : /Android/i.test(navigator.userAgent)
               ? [{
