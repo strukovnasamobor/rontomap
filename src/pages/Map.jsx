@@ -1193,6 +1193,19 @@ const traceFromShare = (r) => {
   return out;
 };
 
+// "HH:MM" of ts, with "(+N)" when it falls N calendar days after baseTs -
+// a trace that runs past midnight ends at "00:20 (+1)".
+const clockWithDay = (ts, baseTs) => {
+  const d = new Date(ts);
+  const clock = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (baseTs == null) return clock;
+  const b = new Date(baseTs);
+  const days = Math.round(
+    (new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(b.getFullYear(), b.getMonth(), b.getDate())) / 86400000,
+  );
+  return days > 0 ? `${clock} (+${days})` : clock;
+};
+
 // "m:ss", or "h:mm:ss" from an hour.
 const formatClockSpan = (s) => {
   const v = Math.max(0, Math.round(s));
@@ -1290,12 +1303,13 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
   const xLabel = (d) => (byTime ? formatClockSpan(tAt(d)) : d > 0.5 ? formatDistance(d) : "0");
   const cx = cd == null ? 0 : x(cd);
   const cp = cd == null ? null : paceAt(cd);
-  const span = d1 - d0;
-  const secs = tAt(d1) - tAt(d0);
-  // Pauses are kept for the trace as a whole, not by place: total and pause
-  // time are the whole trace's, moving time and pace the shown stretch's.
-  const totalS = rec.finishedAt != null ? (rec.finishedAt - rec.startedAt) / 1000 : null;
-  const pauseS = totalS != null && rec.durationMs != null ? Math.max(0, totalS - rec.durationMs / 1000) : null;
+  // The figures under the chart are for the selected part: the stretch being
+  // picked, else the one zoomed into, else the whole trace.
+  const [s0, s1] = blue || [d0, d1];
+  const span = s1 - s0;
+  const secs = tAt(s1) - tAt(s0);
+  const startAt = rec.startedAt + tAt(s0) * 1000;
+  const endAt = rec.startedAt + tAt(s1) * 1000;
   return (
     <>
       <svg ref={svgRef} className="elevation-chart trace-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Pace" {...handlers}>
@@ -1355,9 +1369,9 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
         </button>
       </div>
       <div className="elevation-stats">
-        <div><span>Total time</span><strong>{totalS != null ? formatClockSpan(totalS) : "-"}</strong></div>
-        <div><span>Moving time</span><strong>{formatClockSpan(secs)}</strong></div>
-        <div><span>Pause time</span><strong>{pauseS != null ? formatClockSpan(pauseS) : "-"}</strong></div>
+        <div><span>Start</span><strong>{clockWithDay(startAt, rec.startedAt)}</strong></div>
+        <div><span>End</span><strong>{clockWithDay(endAt, rec.startedAt)}</strong></div>
+        <div><span>Duration</span><strong>{formatClockSpan(secs)}</strong></div>
         <div><span>Avg pace</span><strong>{span > 0 ? formatClockSpan((secs / span) * unitM) : "-"}</strong></div>
       </div>
     </>
@@ -1754,8 +1768,8 @@ export default function Map() {
   const prevSelectedFeatureRef = useRef(null);
   const [tracesOpen, setTracesOpen] = useState(false);
   // How tracing records are listed: "date", "name" or "time" (how long it
-  // took), and the direction. Newest first to begin with.
-  const [traceSort, setTraceSort] = useState("date-desc");
+  // took), and the direction. Fastest first to begin with.
+  const [traceSort, setTraceSort] = useState("time-asc");
   // The tracing records whose pace chart is open, by id, and the x-axis each
   // one is drawn against ("distance", the default, or "time").
   const [openTraceCharts, setOpenTraceCharts] = useState(() => new Set());
@@ -2155,9 +2169,9 @@ export default function Map() {
   // editable; the state twin lets the actions bar drop the editing controls.
   const [isTracingPath, setIsTracingPath] = useState(false);
   const isTracingPathRef = useRef(false);
-  // A completed trace is recorded, and its duration counts only the time actually
-  // spent walking the path — a pause is not part of the trace. Same accumulator
-  // shape as a path recording.
+  // A completed trace is recorded, and its duration is the clock's from Start to
+  // the end - a pause does not stop it. The pause refs only say whether the
+  // trace is paused right now (no samples are taken then).
   const traceStartTimeRef = useRef(null);
   const tracePauseAccumulatedRef = useRef(0);
   const tracePauseStartRef = useRef(null);
@@ -5132,14 +5146,15 @@ export default function Map() {
             passedPathCoordsRef.current = passedCoords;
             h.updatePassedPathLine(passedCoords, path.roadSnap);
             const passedDist = haversineDistance(passedCoords);
-            // A sample for the record's pace chart, every 10 m walked, timed
-            // in moving seconds (pauses left out, as the record's duration).
+            // A sample for the record's pace chart, every 10 m walked, timed by
+            // the clock from Start: a pause does not stop a trace's time, so
+            // it shows on the chart as a slow stretch where it was taken.
             if (isTracingPathRef.current && traceStartTimeRef.current != null && !tracePauseStartRef.current) {
               const samples = traceSamplesRef.current;
               const last = samples[samples.length - 1];
               if (!last || passedDist - last[0] >= 10) {
-                const movingS = (Date.now() - traceStartTimeRef.current - tracePauseAccumulatedRef.current) / 1000;
-                samples.push([Math.round(passedDist), Math.max(last ? last[1] : 0, Math.round(movingS))]);
+                const sinceStartS = (Date.now() - traceStartTimeRef.current) / 1000;
+                samples.push([Math.round(passedDist), Math.max(last ? last[1] : 0, Math.round(sinceStartS))]);
               }
             }
             // Feed the live distance to the route notification (it ticks the
@@ -10126,13 +10141,11 @@ export default function Map() {
           samples.push([Math.round(dd), Math.round(t)]);
         }
         const durationMs = Math.round(t * 1000);
-        // A stop or two along the way, up to four minutes in all.
-        const pauseMs = Math.round(rnd() * 4 * 60000);
         const rec = {
           id: generateFeatureId(),
           name: formatDateYMD(new Date(startedAt)),
           startedAt,
-          finishedAt: startedAt + durationMs + pauseMs,
+          finishedAt: startedAt + durationMs,
           durationMs,
           ...(mode ? { mode } : {}),
           samples: downsample(samples, 1500),
@@ -13726,7 +13739,13 @@ export default function Map() {
     if (isTracingPathRef.current && traceStartTimeRef.current != null && !tracePauseStartRef.current) {
       tracePauseStartRef.current = Date.now();
     }
-    RecordingNotification.pause({ slot: "route", title: navNotifTitle(true) }).catch(() => {});
+    // A trace's clock keeps running through a pause (its time is Start to
+    // end), so only the notification's title says paused; navigation's clock
+    // stops.
+    (isTracingPathRef.current
+      ? RecordingNotification.setStats({ slot: "route", title: navNotifTitle(true) })
+      : RecordingNotification.pause({ slot: "route", title: navNotifTitle(true) })
+    ).catch(() => {});
     setIsNavigationTracking(false);
     isNavigationTrackingRef.current = false;
     setIsNavigationPaused(true);
@@ -13979,15 +13998,14 @@ export default function Map() {
     let recId = null;
     if (path && startedAt != null && canRecordWalks()) {
       const finishedAt = Date.now();
-      const paused =
-        tracePauseAccumulatedRef.current +
-        (tracePauseStartRef.current ? finishedAt - tracePauseStartRef.current : 0);
       if (!path._traces) path._traces = [];
       recId = generateFeatureId();
-      const durationMs = Math.max(0, finishedAt - startedAt - paused);
+      // A trace's time is the clock's, from Start to the end: pausing does
+      // not stop it.
+      const durationMs = Math.max(0, finishedAt - startedAt);
       // The samples end where the trace did: the path's end, at the full
-      // moving time. Measured on the line as traced, before the teardown
-      // puts the path's own snapping back.
+      // time. Measured on the line as traced, before the teardown puts the
+      // path's own snapping back.
       const samples = traceSamplesRef.current.slice();
       let total = null;
       try { total = haversineDistance(pathHelpersRef.current.getRenderedLine(path)); } catch { total = null; }
@@ -15564,10 +15582,24 @@ export default function Map() {
               "Tilt the map: Use two fingers in parallel on touchscreen or right/wheel-click and drag with mouse.\n\n" +
               `${KEYBOARD_HELP}\n\n` +
               "Full screen: Double-click to enter/exit.\n\n" +
-              "Units: Change by clicking on the ruler.\n\n" +
-              "Web App:\nrontomap.web.app"
+              "Units: Change by clicking on the ruler."
         }
         buttons={[
+          // The other way of having RontoMap: in the app, the web app in the
+          // browser; in a browser on Android, the app from Google Play.
+          ...(Capacitor.isNativePlatform()
+            ? [{
+                text: "Open Web App",
+                handler: () => { window.open("https://rontomap.web.app", "_blank"); },
+              }]
+            : /Android/i.test(navigator.userAgent)
+              ? [{
+                  text: "Get it on Google Play",
+                  handler: () => {
+                    window.open("https://play.google.com/store/apps/details?id=hr.strukovnasamobor.rontomap", "_blank");
+                  },
+                }]
+              : []),
           {
             text: "Source",
             handler: () => {
@@ -17855,6 +17887,14 @@ export default function Map() {
                     }
                   }
                 }
+                // For the rows' pace: the path's length (a record without
+                // samples has no distance of its own), and the unit.
+                let tracedPathLen = null;
+                if (selectedFeature.type === "path") {
+                  try { tracedPathLen = haversineDistance(pathHelpersRef.current.getRenderedLine(selectedTarget)); } catch { tracedPathLen = null; }
+                }
+                const paceUnitM = units === "imperial" ? M_PER_MI : 1000;
+                const paceUnit = units === "imperial" ? "min/mi" : "min/km";
                 // Listed in the chosen order; what is stored keeps its own.
                 const [sortField, sortDir] = traceSort.split("-");
                 const sign = sortDir === "asc" ? 1 : -1;
@@ -17882,14 +17922,20 @@ export default function Map() {
                   // finishedAt or durationMs, so it shows its time alone where
                   // a trace shows a range and how long it took.
                   const isSpan = rec.finishedAt != null;
+                  // A trace's average pace: over the distance its samples
+                  // reached, or - for one that kept none - the path's length.
+                  const recDist = rec.samples?.length >= 2 ? rec.samples[rec.samples.length - 1][0] : tracedPathLen;
+                  const paceText = isSpan && rec.durationMs != null && recDist > 0
+                    ? `${formatClockSpan((rec.durationMs / 1000 / recDist) * paceUnitM)} ${paceUnit}`
+                    : null;
                   const info = [
-                    // Repeated below only once renamed: otherwise the date
-                    // would show on both lines.
-                    name === dateName ? null : dateName,
+                    // The date always leads, renamed or not.
+                    dateName,
                     isSpan
-                      ? `${formatClock(rec.startedAt)} \u2013 ${formatClock(rec.finishedAt)}`
+                      ? `${formatClock(rec.startedAt)} \u2013 ${clockWithDay(rec.finishedAt, rec.startedAt)}`
                       : formatClock(rec.startedAt),
                     isSpan && rec.durationMs != null ? formatDuration(rec.durationMs / 1000) : null,
+                    paceText,
                   ].filter(Boolean).join(" \u00b7 ");
                   const hasChart = selectedFeature.type === "path" && rec.samples?.length >= 2;
                   const chartOpen = hasChart && openTraceCharts.has(rec.id);

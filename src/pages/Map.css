@@ -1153,16 +1153,20 @@ textarea.rename-modal-input {
 }
 
 /* Under a pace chart: the x-axis toggle, and Reset to its right once zoomed. */
+/* The toggle is centred under the chart on its own; Reset hangs off its
+   right edge, taking no part in the centring, so nothing moves when it shows. */
 .trace-chart-controls {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: -4px 0 8px;
+  position: relative;
+  width: max-content;
+  margin: -4px auto 8px;
 }
 .trace-chart-controls .elevation-reset {
-  margin: 0;
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0 0 0 10px;
+  white-space: nowrap;
 }
 .trace-reset-hidden {
   visibility: hidden;

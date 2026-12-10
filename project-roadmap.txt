@@ -178,9 +178,9 @@ H. FEATURE DETAILS - EXTRA SECTIONS (fold / unfold with down / up arrow)
   147. Sight row - Duplicate
   148. Sight row - Delete
   149. Tracing data (path traces, marker / sight visits) - open / fold
-  150. Tracing data - Sort by time (fastest / slowest)
+  150. Tracing data - Sort by time (fastest / slowest, default)
   151. Tracing data - Sort by name (A-Z / Z-A)
-  152. Tracing data - Sort by date (newest / oldest, default)
+  152. Tracing data - Sort by date (newest / oldest)
   153. Tracing data - Delete all tracing data ("Delete all tracing data" dialog)
   154. Tracing data - Share all tracing data (copies link)
   155. Tracing record - show / hide pace graph (arrow; only traces with recorded data)
