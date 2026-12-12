@@ -397,6 +397,10 @@ const TRACE_NEAR_M = 10;
 const TRACE_MAX_ACCURACY_M = 25;
 // This long without a usable fix and the user is told the signal is gone.
 const GPS_LOST_MS = 8000;
+// A free path has no router estimate: once this much time and distance have
+// shown the user's pace, the time left is estimated at it.
+const FREE_ETA_MIN_S = 30;
+const FREE_ETA_MIN_M = 30;
 // How close to the destination, along the route, a navigation counts as
 // arrived and finishes by itself.
 const NAV_ARRIVE_M = 20;
@@ -1195,10 +1199,6 @@ const formatHMS = (s) => {
   const v = Math.max(0, Math.floor(s));
   return `${pad2(Math.floor(v / 3600))}:${pad2(Math.floor((v % 3600) / 60))}:${pad2(v % 60)}`;
 };
-const formatHM = (s) => {
-  const v = Math.max(0, Math.round(s / 60));
-  return `${pad2(Math.floor(v / 60))}:${pad2(v % 60)}`;
-};
 
 // A tracing record as it travels in a shared link's Firestore document, and
 // back. Firestore holds no arrays inside arrays, so the [metres, seconds]
@@ -1225,11 +1225,19 @@ const traceFromShare = (r) => {
   return out;
 };
 
-// "HH:MM" of ts, with "(+N)" when it falls N calendar days after baseTs -
+// Time of day, following the units setting: metric is 24-hour ("14:05"),
+// imperial is 12-hour with AM/PM ("2:05 PM"). Pinned either way rather than
+// left to the device locale.
+const formatTimeOfDay = (ts, imperial) =>
+  imperial
+    ? new Date(ts).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })
+    : new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+// Time of day of ts, with "(+N)" when it falls N calendar days after baseTs -
 // a trace that runs past midnight ends at "00:20 (+1)".
-const clockWithDay = (ts, baseTs) => {
+const clockWithDay = (ts, baseTs, imperial) => {
   const d = new Date(ts);
-  const clock = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const clock = formatTimeOfDay(ts, imperial);
   if (baseTs == null) return clock;
   const b = new Date(baseTs);
   const days = Math.round(
@@ -1416,8 +1424,8 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
         </button>
       </div>
       <div className="elevation-stats">
-        <div><span>Start</span><strong>{clockWithDay(startAt, rec.startedAt)}</strong></div>
-        <div><span>End</span><strong>{clockWithDay(endAt, rec.startedAt)}</strong></div>
+        <div><span>Start</span><strong>{clockWithDay(startAt, rec.startedAt, imperial)}</strong></div>
+        <div><span>End</span><strong>{clockWithDay(endAt, rec.startedAt, imperial)}</strong></div>
         <div><span>Duration</span><strong>{formatClockSpan(secs)}</strong></div>
         {bySpeed ? (
           <div><span>Avg speed</span><strong>{span > 0 && secs > 0 ? (span / unitM / (secs / 3600)).toFixed(1) : "-"}</strong></div>
@@ -3002,11 +3010,9 @@ export default function Map() {
   const formatDateYMD = (date) =>
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
-  // Wall-clock time of day for a recorded trace's start and finish. hour12 is
-  // pinned off: the locale default would render AM/PM in some regions, and
-  // these rows are 24-hour everywhere to match the dates above.
-  const formatClock = (ts) =>
-    new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  // Wall-clock time of day for a recorded trace's start and finish: 24-hour
+  // with metric units, AM/PM with imperial.
+  const formatClock = (ts) => formatTimeOfDay(ts, units === "imperial");
 
   const formatRecordingDuration = (seconds) => {
     const total = Math.max(0, Math.floor(seconds ?? 0));
@@ -3017,8 +3023,9 @@ export default function Map() {
 
   const formatETA = (seconds) => {
     if (seconds == null) return "";
-    const eta = new Date(Date.now() + seconds * 1000);
-    return eta.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    // "(+N)" when the arrival falls N calendar days from today.
+    const now = Date.now();
+    return clockWithDay(now + seconds * 1000, now, units === "imperial");
   };
 
   // Screen-space hit test against the marker elements, for cases where the
@@ -5406,8 +5413,9 @@ export default function Map() {
             }
 
             // Update remaining distance/duration display. A snapped route has
-            // the router's estimate; a free one has none, so once a minute and
-            // 50 m have shown the pace, the rest is estimated at that pace.
+            // the router's estimate; a free one has none, so once
+            // FREE_ETA_MIN_S and FREE_ETA_MIN_M have shown the pace, the rest
+            // is estimated at that pace.
             let remainingS = null;
             if (routeTotalDistanceRef.current != null) {
               const remaining = Math.max(0, routeTotalDistanceRef.current - passedDist);
@@ -5416,7 +5424,7 @@ export default function Map() {
                 remainingS = path.routeDuration * (remaining / routeTotalDistanceRef.current);
               } else {
                 const elapsedS = routeElapsedS();
-                if (elapsedS >= 60 && walked >= 50) remainingS = remaining / (walked / elapsedS);
+                if (elapsedS >= FREE_ETA_MIN_S && walked >= FREE_ETA_MIN_M) remainingS = remaining / (walked / elapsedS);
               }
               setNavRouteDuration(remainingS);
             }
@@ -16634,7 +16642,9 @@ export default function Map() {
       {isPathMode && (
         <div className={`path-actions${idMapStyle === "rontomap_streets_dark" ? " path-actions-dark" : ""}`}>
           {!isNavigationTracking && (
-            <>
+            // The buttons and the mode toggle form one joined block; the info
+            // pill below stays a separate row.
+            <div className="path-actions-block">
               <div className="actions-group">
                 {!isTracingPath && (
                   <>
@@ -16734,7 +16744,7 @@ export default function Map() {
                   </button>
                 </div>
               )}
-            </>
+            </div>
           )}
           {routePassed != null && isNavigationMode ? (() => {
             // After Start: what is done - walked, time on the clock, pace
@@ -16744,6 +16754,16 @@ export default function Map() {
             const elapsedS = routeElapsedS();
             const mode = activePathRef.current?.roadSnap || null;
             const imperial = units === "imperial";
+            // Time left to travel. Standing still must not count it down: a
+            // snapped route keeps the router's estimate for the distance left
+            // (set at each fix); a free one is the distance left at the
+            // average speed so far, recomputed every second, so it grows a
+            // little while you stand. The arrival moves later either way.
+            const leftS = activePathRef.current?.routeDuration != null
+              ? routeDuration
+              : routeDistance != null && elapsedS >= FREE_ETA_MIN_S && routePassed >= FREE_ETA_MIN_M
+                ? routeDistance / (routePassed / elapsedS)
+                : null;
             return (
               <div className="route-info route-info-live">
                 {gpsLost ? (
@@ -16755,14 +16775,20 @@ export default function Map() {
                       <span className="route-info-separator">&middot;</span>
                       <span>{formatHMS(elapsedS)}</span>
                       <span className="route-info-separator">&middot;</span>
-                      <span>{routePassed >= 20 && elapsedS > 0 ? paceOrSpeed(mode, elapsedS / routePassed, imperial) : "–"}</span>
+                      <span>{(() => {
+                        if (!(routePassed >= 20 && elapsedS > 0)) return "–";
+                        // The unit set smaller than the figure: "12:34 min/km".
+                        const p = paceOrSpeed(mode, elapsedS / routePassed, imperial);
+                        const i = p.indexOf(" ");
+                        return i < 0 ? p : <>{p.slice(0, i)} <span className="route-info-unit">{p.slice(i + 1)}</span></>;
+                      })()}</span>
                     </div>
                     <div className="route-info-row">
                       <span>{routeDistance != null ? formatDistance(routeDistance) : "–"}</span>
                       <span className="route-info-separator">&middot;</span>
-                      <span>{routeDuration != null ? formatHM(routeDuration) : "–"}</span>
+                      <span>{leftS != null ? formatHMS(leftS) : "–"}</span>
                       <span className="route-info-separator">&middot;</span>
-                      <span>{routeDuration != null ? formatETA(routeDuration) : "–"}</span>
+                      <span>{leftS != null ? formatETA(leftS) : "–"}</span>
                     </div>
                   </>
                 )}
@@ -18423,7 +18449,7 @@ export default function Map() {
                     // The date always leads, renamed or not.
                     dateName,
                     isSpan
-                      ? `${formatClock(rec.startedAt)} \u2013 ${clockWithDay(rec.finishedAt, rec.startedAt)}`
+                      ? `${formatClock(rec.startedAt)} \u2013 ${clockWithDay(rec.finishedAt, rec.startedAt, units === "imperial")}`
                       : formatClock(rec.startedAt),
                     isSpan && rec.durationMs != null ? formatDuration(rec.durationMs / 1000) : null,
                     paceText,
