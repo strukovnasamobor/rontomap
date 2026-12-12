@@ -247,9 +247,11 @@ public class RecordingNotificationPlugin extends Plugin {
             }
             long sec = s.elapsedSec();
             String time = String.format(Locale.US, "%02d:%02d", sec / 3600, (sec % 3600) / 60);
-            // JS's own line, with "{time}" filled in from this slot's clock, so
-            // the time moves every second between fixes.
-            String text = s.text != null ? s.text.replace("{time}", time)
+            // JS's own line (tracing, navigation), with "{time}" filled in from
+            // this slot's clock as hh:mm:ss, so it moves every second between
+            // fixes. A path recording's own line keeps hh:mm.
+            String timeS = String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60);
+            String text = s.text != null ? s.text.replace("{time}", timeS)
                     : (s.distanceText == null || s.distanceText.isEmpty())
                     ? time : time + "  •  " + s.distanceText;
             Intent i = new Intent(ctx, MainActivity.class)

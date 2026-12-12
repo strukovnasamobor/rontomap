@@ -1,5 +1,5 @@
 CURRENT VERSION
-Ver. 2.0.2 (12)
+Ver. 2.0.3 (13)
 
 GOAL
 Free (no ads) and simple 3D map for orientation (online and offline), for navigation (online and offline only on Android), for creating and sharing map 

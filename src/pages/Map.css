@@ -2550,7 +2550,7 @@ textarea.rename-modal-input {
   height: auto;
   padding: 0;
   gap: 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
@@ -2565,8 +2565,8 @@ textarea.rename-modal-input {
   grid-template-columns: subgrid;
   justify-items: center;
   align-items: center;
-  column-gap: 8px;
-  padding: 4px 16px;
+  column-gap: 5px;
+  padding: 4px 10px;
 }
 .route-info-live .route-info-row:first-child {
   font-weight: 600;
@@ -2578,16 +2578,16 @@ textarea.rename-modal-input {
   border-top-color: rgba(255, 255, 255, 0.15);
 }
 .route-info-live .route-info-row > :nth-child(1) {
-  min-width: 5.4em;
+  min-width: 5.2em;
 }
 .route-info-live .route-info-row > :nth-child(3) {
-  min-width: 8ch;
+  min-width: 0;
 }
 .route-info-live .route-info-row > :nth-child(5) {
-  min-width: 5.4em;
+  min-width: 5.2em;
 }
 .route-info-live .route-info-unit {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
 }
 .route-info-live .route-info-row > span {
@@ -3176,11 +3176,6 @@ textarea.rename-modal-input {
 }
 .path-actions-block > :last-child button:last-child {
   border-bottom-right-radius: 6px;
-}
-/* Tracing has only the button row: push the pill down by one more row so it
-   still lines up with the compass button. */
-.path-actions-block:has(> :only-child) + .route-info {
-  margin-top: 36px;
 }
 
 /* Icon explanations (tooltips) come over the toast (1100). A tooltip's own
