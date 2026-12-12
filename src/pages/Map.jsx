@@ -2081,6 +2081,8 @@ export default function Map() {
   // Whether the native notification fills in "{time}" (a build from this
   // change on); learnt from its own reply to setStats.
   const notifTimeTokensRef = useRef(false);
+  // routeNotifStats, for the geolocate handler, which lives in an effect.
+  const routeNotifStatsRef = useRef(null);
   // The pill's clock moves every second while a route has been started.
   useEffect(() => {
     if (routePassed == null) return undefined;
@@ -2263,6 +2265,12 @@ export default function Map() {
         gapFromOffPathRef.current = !!isOffPathRef.current || !!traceLostPointRef.current;
         gpsLostRef.current = true;
         setGpsLost(true);
+        // Navigation's notification line is what is left, which a lost signal
+        // can no longer tell; a trace's - walked and the clock - carries on.
+        // The next usable fix on the route writes the figures back.
+        if (!isTracingPathRef.current) {
+          RecordingNotification.setStats({ slot: "route", text: "GPS lost", distanceText: "GPS lost" }).catch(() => {});
+        }
         // No timed toast any more: the standing status line says it for as
         // long as it is true, and stops saying it the moment it is not.
         syncTrackStatus();
@@ -5417,8 +5425,10 @@ export default function Map() {
             // FREE_ETA_MIN_S and FREE_ETA_MIN_M have shown the pace, the rest
             // is estimated at that pace.
             let remainingS = null;
+            let remainingM = null;
             if (routeTotalDistanceRef.current != null) {
               const remaining = Math.max(0, routeTotalDistanceRef.current - passedDist);
+              remainingM = remaining;
               setNavRouteDistance(remaining);
               if (path.routeDuration != null && routeTotalDistanceRef.current > 0) {
                 remainingS = path.routeDuration * (remaining / routeTotalDistanceRef.current);
@@ -5428,22 +5438,9 @@ export default function Map() {
               }
               setNavRouteDuration(remainingS);
             }
-            // The notification: walked · time on the clock · pace (speed on a
-            // bike or in a car). "{time}" is filled in natively each second,
-            // so it is sent only to a build that says it does that; an older
-            // one gets the distance alone. distanceText stays for builds that
-            // do not know `text` at all.
-            const elapsedNow = routeElapsedS();
-            const paceNow = walked >= 20 && elapsedNow > 0
-              ? paceOrSpeed(path.roadSnap || null, elapsedNow / walked, unitsRef.current === "imperial")
-              : null;
-            RecordingNotification.setStats({
-              slot: "route",
-              distanceText: formatDistance(walked),
-              text: notifTimeTokensRef.current
-                ? [formatDistance(walked), "{time}", paceNow].filter(Boolean).join(" · ")
-                : formatDistance(walked),
-            })
+            // The notification: a trace's shows the live box's first row,
+            // navigation's its second (routeNotifStats).
+            RecordingNotification.setStats({ slot: "route", ...routeNotifStatsRef.current(walked, remainingM, remainingS) })
               .then((r) => { if (r?.timeTokens) notifTimeTokensRef.current = true; })
               .catch(() => {});
 
@@ -13913,6 +13910,36 @@ export default function Map() {
       ? (paused ? "Tracing paused" : "Tracing path")
       : (paused ? "Navigation paused" : "Navigating");
 
+  // The notification's line, the same figures as the live box: a trace shows
+  // its first row - walked · time on the clock · pace (speed on a bike or in
+  // a car) - and navigation its second - distance left · time left · arrival.
+  // "{time}" is filled in natively each second as hh:mm:ss, so it is sent only
+  // to a build that says it does that; an older one gets the distance alone.
+  // distanceText stays for builds that do not know `text` at all.
+  const routeNotifStats = (walked, remainingM, remainingS) => {
+    const imperial = unitsRef.current === "imperial";
+    if (isTracingPathRef.current) {
+      const elapsedS = routeElapsedS();
+      const pace = walked >= 20 && elapsedS > 0
+        ? paceOrSpeed(activePathRef.current?.roadSnap || null, elapsedS / walked, imperial)
+        : null;
+      return {
+        distanceText: formatDistance(walked),
+        text: notifTimeTokensRef.current
+          ? [formatDistance(walked), "{time}", pace].filter(Boolean).join(" · ")
+          : formatDistance(walked),
+      };
+    }
+    const now = Date.now();
+    const line = [
+      remainingM != null ? formatDistance(remainingM) : null,
+      remainingS != null ? formatHMS(remainingS) : null,
+      remainingS != null ? clockWithDay(now + remainingS * 1000, now, imperial) : null,
+    ].filter(Boolean).join(" · ");
+    return { distanceText: line, text: line };
+  };
+  routeNotifStatsRef.current = routeNotifStats;
+
   const handleStartNavigation = ({ resume = false, startBearing = true } = {}) => {
     const path = activePathRef.current;
     if (!path || path.vertices.length < 2) return;
@@ -13997,13 +14024,16 @@ export default function Map() {
           distanceText: formatDistance(haversineDistance(passedPathCoordsRef.current)),
           own: routeOwnsService,
         })
-        .then(() => RecordingNotification.setStats({
-          slot: "route",
-          // Walked so far and the clock; pace joins once there is one.
-          text: notifTimeTokensRef.current
-            ? `${formatDistance(haversineDistance(passedPathCoordsRef.current))} · {time}`
-            : formatDistance(haversineDistance(passedPathCoordsRef.current)),
-        }))
+        .then(() => {
+          // The first line, before any fix: a trace's walked so far and the
+          // clock; navigation's whole route still ahead.
+          const walked = haversineDistance(passedPathCoordsRef.current);
+          const leftM = routeTotalDistanceRef.current != null ? Math.max(0, routeTotalDistanceRef.current - walked) : null;
+          const leftS = path.routeDuration != null && routeTotalDistanceRef.current > 0 && leftM != null
+            ? path.routeDuration * (leftM / routeTotalDistanceRef.current)
+            : null;
+          return RecordingNotification.setStats({ slot: "route", ...routeNotifStats(walked, leftM, leftS) });
+        })
         .then((r) => { if (r?.timeTokens) notifTimeTokensRef.current = true; })
     ).catch(() => {});
 
@@ -16766,31 +16796,33 @@ export default function Map() {
                 : null;
             return (
               <div className="route-info route-info-live">
+                <div className="route-info-row">
+                  <span>{formatDistance(routePassed)}</span>
+                  <span className="route-info-separator">&middot;</span>
+                  <span>{formatHMS(elapsedS)}</span>
+                  <span className="route-info-separator">&middot;</span>
+                  <span>{(() => {
+                    if (!(routePassed >= 20 && elapsedS > 0)) return "–";
+                    // The unit set smaller than the figure: "12:34 min/km".
+                    const p = paceOrSpeed(mode, elapsedS / routePassed, imperial);
+                    const i = p.indexOf(" ");
+                    return i < 0 ? p : <>{p.slice(0, i)} <span className="route-info-unit">{p.slice(i + 1)}</span></>;
+                  })()}</span>
+                </div>
+                {/* A lost signal shows only here: what is left can no longer be
+                    told, while what is done - walked, the clock, the pace - stands. */}
                 {gpsLost ? (
-                  <span>GPS lost</span>
+                  <div className="route-info-row route-info-row-lost">
+                    <span>GPS lost</span>
+                  </div>
                 ) : (
-                  <>
-                    <div className="route-info-row">
-                      <span>{formatDistance(routePassed)}</span>
-                      <span className="route-info-separator">&middot;</span>
-                      <span>{formatHMS(elapsedS)}</span>
-                      <span className="route-info-separator">&middot;</span>
-                      <span>{(() => {
-                        if (!(routePassed >= 20 && elapsedS > 0)) return "–";
-                        // The unit set smaller than the figure: "12:34 min/km".
-                        const p = paceOrSpeed(mode, elapsedS / routePassed, imperial);
-                        const i = p.indexOf(" ");
-                        return i < 0 ? p : <>{p.slice(0, i)} <span className="route-info-unit">{p.slice(i + 1)}</span></>;
-                      })()}</span>
-                    </div>
-                    <div className="route-info-row">
-                      <span>{routeDistance != null ? formatDistance(routeDistance) : "–"}</span>
-                      <span className="route-info-separator">&middot;</span>
-                      <span>{leftS != null ? formatHMS(leftS) : "–"}</span>
-                      <span className="route-info-separator">&middot;</span>
-                      <span>{leftS != null ? formatETA(leftS) : "–"}</span>
-                    </div>
-                  </>
+                  <div className="route-info-row">
+                    <span>{routeDistance != null ? formatDistance(routeDistance) : "–"}</span>
+                    <span className="route-info-separator">&middot;</span>
+                    <span>{leftS != null ? formatHMS(leftS) : "–"}</span>
+                    <span className="route-info-separator">&middot;</span>
+                    <span>{leftS != null ? formatETA(leftS) : "–"}</span>
+                  </div>
                 )}
               </div>
             );
