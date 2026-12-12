@@ -2,6 +2,7 @@ import "./Map.css";
 import PageFixedLayout from "../components/PageFixedLayout";
 import Fullscreen from "../plugins/Fullscreen";
 import ExternalBrowser from "../plugins/ExternalBrowser";
+import PowerStatus from "../plugins/PowerStatus";
 import OfflineRouting from "../plugins/OfflineRouting";
 import TileDownload from "../plugins/TileDownload";
 import RecordingNotification from "../plugins/RecordingNotification";
@@ -396,6 +397,10 @@ const TRACE_NEAR_M = 10;
 const TRACE_MAX_ACCURACY_M = 25;
 // This long without a usable fix and the user is told the signal is gone.
 const GPS_LOST_MS = 8000;
+// How close to the destination, along the route, a navigation counts as
+// arrived and finishes by itself.
+const NAV_ARRIVE_M = 20;
+const NAV_ARRIVE_CAR_M = 35;
 // When the signal comes back further along the line, the stretch skipped is
 // taken as walked if it could have been covered in the time lost, at this
 // speed (m/s) for the path's travel mode. Further than that is a shortcut.
@@ -1168,6 +1173,32 @@ function ElevationProfile({ elevation: el, isDark, formatDistance, formatElevati
 // fastest in minutes per kilometre: walking up to running, slow cycling to
 // 40 km/h, driving 15 to 150 km/h. A free path is measured as walked.
 const PACE_RANGES = { foot: [15, 3], bike: [6, 1.5], car: [4, 0.4] };
+// Riding and driving read as speed rather than pace: km/h (mph), slowest to
+// fastest - the same span as the paces above.
+const SPEED_RANGES = { bike: [10, 40], car: [15, 150] };
+const usesSpeed = (mode) => mode === "bike" || mode === "car";
+
+// Seconds per metre as a reader wants it: pace (m:ss min/km, min/mi) on foot
+// or on a free path, speed (km/h, mph) on a bike or in a car.
+const paceOrSpeed = (mode, sPerM, imperial) => {
+  if (!(sPerM > 0) || !Number.isFinite(sPerM)) return "–";
+  if (usesSpeed(mode)) {
+    const perHour = 3600 / sPerM / (imperial ? M_PER_MI : 1000);
+    return `${perHour.toFixed(1)} ${imperial ? "mph" : "km/h"}`;
+  }
+  return `${formatClockSpan(sPerM * (imperial ? M_PER_MI : 1000))} ${imperial ? "min/mi" : "min/km"}`;
+};
+
+// "hh:mm:ss" and "hh:mm", zero-padded, for the running clocks.
+const pad2 = (n) => String(n).padStart(2, "0");
+const formatHMS = (s) => {
+  const v = Math.max(0, Math.floor(s));
+  return `${pad2(Math.floor(v / 3600))}:${pad2(Math.floor((v % 3600) / 60))}:${pad2(v % 60)}`;
+};
+const formatHM = (s) => {
+  const v = Math.max(0, Math.round(s / 60));
+  return `${pad2(Math.floor(v / 60))}:${pad2(v % 60)}`;
+};
 
 // A tracing record as it travels in a shared link's Firestore document, and
 // back. Firestore holds no arrays inside arrays, so the [metres, seconds]
@@ -1264,17 +1295,30 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
     const b = Math.min(dEnd, d + half);
     return b > a ? (((tAt(b) - tAt(a)) / (b - a)) * unitM) / 60 : 0;
   };
-  const [slowKm, fastKm] = PACE_RANGES[rec.mode] || PACE_RANGES.foot;
+  // On a bike or in a car the chart is speed (km/h, mph) rather than pace;
+  // either way faster is higher. topV is the value at the top of the axis,
+  // botV at the bottom.
+  const bySpeed = usesSpeed(rec.mode);
   const k = unitM / 1000;
-  const slow = slowKm * k;
-  const fast = fastKm * k;
-  const y = (p) => padT + ((Math.max(fast, Math.min(slow, p)) - fast) / (slow - fast)) * (H - padT - padB);
+  const [topV, botV] = bySpeed
+    ? [SPEED_RANGES[rec.mode][1] / k, SPEED_RANGES[rec.mode][0] / k]
+    : [(PACE_RANGES[rec.mode] || PACE_RANGES.foot)[1] * k, (PACE_RANGES[rec.mode] || PACE_RANGES.foot)[0] * k];
+  // The plotted value at a place: pace in min per unit, or speed in units
+  // per hour.
+  const valAt = (d) => {
+    const p = paceAt(d);
+    return bySpeed ? (p > 0 ? 60 / p : 0) : p;
+  };
+  const y = (v) => {
+    const t = (v - topV) / (botV - topV);
+    return padT + Math.max(0, Math.min(1, t)) * (H - padT - padB);
+  };
   const COLS = 160;
   const series = (a, b) => {
     const out = [];
     for (let i = 0; i <= COLS; i++) {
       const d = a + ((b - a) * i) / COLS;
-      out.push([x(d), y(paceAt(d))]);
+      out.push([x(d), y(valAt(d))]);
     }
     return out;
   };
@@ -1299,11 +1343,13 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
     : [blue[0] > d0 ? areaOf(d0, blue[0]) : null, blue[1] < d1 ? areaOf(blue[1], d1) : null].filter(Boolean);
   const grid = isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.12)";
   const text = isDark ? "#bbb" : "#666";
-  const unit = imperial ? "min/mi" : "min/km";
-  const fmtPace = (p) => `${formatClockSpan(p * 60)} ${unit}`;
+  const unit = bySpeed ? (imperial ? "mph" : "km/h") : (imperial ? "min/mi" : "min/km");
+  // An axis value as written: "m:ss" for pace, a whole number for speed.
+  const fmtAxis = (v) => (bySpeed ? String(Math.round(v)) : formatClockSpan(v * 60));
   const xLabel = (d) => (byTime ? formatClockSpan(tAt(d)) : d > 0.5 ? formatDistance(d) : "0");
   const cx = cd == null ? 0 : x(cd);
-  const cp = cd == null ? null : paceAt(cd);
+  const cp = cd == null ? null : valAt(cd);
+  const cpText = cd == null ? "" : bySpeed ? `${cp.toFixed(1)} ${unit}` : `${formatClockSpan(cp * 60)} ${unit}`;
   // The figures under the chart are for the selected part: the stretch being
   // picked, else the one zoomed into, else the whole trace.
   const [s0, s1] = blue || [d0, d1];
@@ -1313,11 +1359,11 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
   const endAt = rec.startedAt + tAt(s1) * 1000;
   return (
     <>
-      <svg ref={svgRef} className="elevation-chart trace-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Pace" {...handlers}>
-        {[fast, slow].map((p, i) => (
+      <svg ref={svgRef} className="elevation-chart trace-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={bySpeed ? "Speed" : "Pace"} {...handlers}>
+        {[topV, botV].map((v, i) => (
           <g key={i}>
-            <line x1={padL} x2={W - padR} y1={y(p)} y2={y(p)} stroke={grid} strokeWidth="1" />
-            <text x={padL - 4} y={y(p) + 4} textAnchor="end" fontSize="10" fill={text}>{formatClockSpan(p * 60)}</text>
+            <line x1={padL} x2={W - padR} y1={y(v)} y2={y(v)} stroke={grid} strokeWidth="1" />
+            <text x={padL - 4} y={y(v) + 4} textAnchor="end" fontSize="10" fill={text}>{fmtAxis(v)}</text>
           </g>
         ))}
         <text x={padL - 4} y={padT - 7} textAnchor="end" fontSize="9" fill={text}>{unit}</text>
@@ -1338,7 +1384,7 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
               fill="#0091ff"
               textAnchor={cx < padL + 50 ? "start" : cx > W - padR - 50 ? "end" : "middle"}
             >
-              {`${fmtPace(cp)} · ${byTime ? formatClockSpan(tAt(cd)) : formatDistance(cd)}`}
+              {`${cpText} · ${byTime ? formatClockSpan(tAt(cd)) : formatDistance(cd)}`}
             </text>
           </g>
         )}
@@ -1373,7 +1419,11 @@ function TraceChart({ rec, isDark, formatDistance, imperial, cursorD, onCursor, 
         <div><span>Start</span><strong>{clockWithDay(startAt, rec.startedAt)}</strong></div>
         <div><span>End</span><strong>{clockWithDay(endAt, rec.startedAt)}</strong></div>
         <div><span>Duration</span><strong>{formatClockSpan(secs)}</strong></div>
-        <div><span>Avg pace</span><strong>{span > 0 ? formatClockSpan((secs / span) * unitM) : "-"}</strong></div>
+        {bySpeed ? (
+          <div><span>Avg speed</span><strong>{span > 0 && secs > 0 ? (span / unitM / (secs / 3600)).toFixed(1) : "-"}</strong></div>
+        ) : (
+          <div><span>Avg pace</span><strong>{span > 0 ? formatClockSpan((secs / span) * unitM) : "-"}</strong></div>
+        )}
       </div>
     </>
   );
@@ -1934,7 +1984,40 @@ export default function Map() {
   // Paused navigation/tracing keeps its route and its traced progress; only the
   // start button's label changes, from Start to Resume.
   const [isNavigationPaused, setIsNavigationPaused] = useState(false);
+  const isNavigationPausedRef = useRef(false);
+  isNavigationPausedRef.current = isNavigationPaused;
+  // A paused trace or navigation, put aside while another path is created or
+  // edited: { path, isTracing, snapMode, forceMode, undo, redo, routeDistance,
+  // routeDuration }. Its controls come back when that editing is done.
+  const sessionStashRef = useRef(null);
+  // A paused trace or navigation the user is not busy elsewhere with: the map,
+  // its panels and its context menu then work as they do without one.
+  const pausedSession = () =>
+    !!isNavigationModeRef.current && !!isNavigationPausedRef.current && !sessionStashRef.current;
+  // Battery Saver can switch GPS off whenever the screen is off - no app can
+  // override it, foreground service or not - and then a walk with the phone
+  // locked records nothing. Checked on every fresh start of a recording, a
+  // trace or a navigation, and said once per start: "recording", "tracing" or
+  // "navigation" while the warning is up, null otherwise. An app build without
+  // the check (or a browser) just says nothing.
+  const [gpsSaverAlert, setGpsSaverAlert] = useState(null);
+  const warnIfGpsSaver = (kind) => {
+    if (!Capacitor.isNativePlatform()) return;
+    PowerStatus.getLocationSaver()
+      .then((r) => { if (r?.screenOffCut) setGpsSaverAlert(kind); })
+      .catch(() => {});
+  };
+  // Asked before anything that would replace a trace or navigation (paused,
+  // or put aside for editing): { tracing, run }. Stopping ends it, then runs.
+  const [stopSessionAlert, setStopSessionAlert] = useState(null);
+  const pendingStopRunRef = useRef(null);
+  const askStopSession = (run) => {
+    const stash = sessionStashRef.current;
+    if (!isNavigationModeRef.current && !stash) { run(); return; }
+    setStopSessionAlert({ tracing: stash ? stash.isTracing : !!isTracingPathRef.current, run });
+  };
   const completeTracingRef = useRef(null);
+  const completeNavigationRef = useRef(null);
   // endNavigation is defined far below, and noteMockedFix (far above) has to
   // reach it - the same ref hop commitPendingImport makes.
   const endNavigationRef = useRef(null);
@@ -1976,6 +2059,36 @@ export default function Map() {
   const [stopRecordingAlert, setStopRecordingAlert] = useState(false);
   const [routeDistance, setNavRouteDistance] = useState(null);
   const [routeDuration, setNavRouteDuration] = useState(null);
+  // The clock and the distance walked since Start, for the live figures in
+  // the route pill and its notification. One clock for both navigation and
+  // tracing; a trace's keeps running through a pause, navigation's stops.
+  const routeStartAtRef = useRef(null);
+  const routePauseAccRef = useRef(0);
+  const routePauseStartRef = useRef(null);
+  // Walked before a re-route: the passed line starts over on the new route,
+  // the distance does not.
+  const routePassedBaseRef = useRef(0);
+  const [routePassed, setRoutePassed] = useState(null);
+  const [routeTick, setRouteTick] = useState(0);
+  // Whether the native notification fills in "{time}" (a build from this
+  // change on); learnt from its own reply to setStats.
+  const notifTimeTokensRef = useRef(false);
+  // The pill's clock moves every second while a route has been started.
+  useEffect(() => {
+    if (routePassed == null) return undefined;
+    const id = setInterval(() => setRouteTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [routePassed == null]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Seconds on the route clock: from Start, less navigation's pauses.
+  const routeElapsedS = () => {
+    const start = routeStartAtRef.current;
+    if (start == null) return 0;
+    const now = Date.now();
+    const paused = isTracingPathRef.current
+      ? 0
+      : routePauseAccRef.current + (routePauseStartRef.current ? now - routePauseStartRef.current : 0);
+    return Math.max(0, (now - start - paused) / 1000);
+  };
   const [cancelNavigationAlert, setCancelNavigationAlert] = useState(false);
   // A trace stopped because the fixes were faked. An alert, not a toast: this
   // throws a walk away, and four seconds at the bottom of the screen is not
@@ -2010,6 +2123,9 @@ export default function Map() {
   // fine). gpsLost drives the route pill.
   const lastGoodFixAtRef = useRef(0);
   const gapStartedAtRef = useRef(null);
+  // Whether the user was already off the path when the current (or last) GPS
+  // outage began: such an outage is never bridged.
+  const gapFromOffPathRef = useRef(false);
   const [gpsLost, setGpsLost] = useState(false);
   // Mirrored for the geolocation watcher, which reads it from a closure that
   // outlives any one render - the same reason isTracingPathRef exists.
@@ -2094,13 +2210,13 @@ export default function Map() {
     const text = status === "gps"
       ? `GPS signal lost - ${isTracingPathRef.current ? "tracing" : "navigation"} continues when it is back.`
       : status === "noperm"
-        ? "Location permission was taken away - tracing is held until it is given back."
+        ? `Location permission was taken away - ${isTracingPathRef.current ? "tracing" : "navigation"} is held until it is given back.`
         : status === "locoff"
-          ? "Location is off - tracing is held until it is back on."
+          ? `Location is off - ${isTracingPathRef.current ? "tracing" : "navigation"} is held until it is back on.`
           : status === "offpath"
-        ? "Off the path - tracing is held where you left it."
+        ? "Off the path - go back to the marked point where you left it to carry on tracing."
         : status === "rejoin"
-          ? "Tracing is held where you left the path - rejoin there to carry on."
+          ? "Tracing is held at the marked point where you left the path - go back there to carry on."
           : "Off the route - recalculating.";
     // __status marks it the way __undo marks an undo toast: whoever clears a
     // toast clears only its own kind, so neither wipes the other by accident.
@@ -2113,9 +2229,30 @@ export default function Map() {
     if (!isNavigationTracking) return;
     lastGoodFixAtRef.current = Date.now();
     gapStartedAtRef.current = null;
+    let tick = 0;
     const id = setInterval(() => {
+      // Switching location off gives no error - the fixes just stop, and
+      // after a while that would only read "GPS signal lost". So the device
+      // is asked every few seconds; back on, the "off" notice goes and the
+      // first fix carries on (or the GPS notice takes over until one comes).
+      if (Capacitor.isNativePlatform() && tick++ % 3 === 0) {
+        PowerStatus.isLocationEnabled()
+          .then((r) => {
+            if (!isNavigationTrackingRef.current || r?.enabled == null) return;
+            if (!r.enabled) noteLocationBlocked("locoff");
+            else if (locBlockedRef.current === "locoff") {
+              locBlockedRef.current = null;
+              syncTrackStatus();
+            }
+          })
+          .catch(() => {});
+      }
       if (gapStartedAtRef.current == null && Date.now() - lastGoodFixAtRef.current > GPS_LOST_MS) {
         gapStartedAtRef.current = Date.now();
+        // Where the user was when the signal went: on the line, an outage can
+        // be bridged (a tunnel); already off it, it cannot - they have to come
+        // back to where they left it, signal or not.
+        gapFromOffPathRef.current = !!isOffPathRef.current || !!traceLostPointRef.current;
         gpsLostRef.current = true;
         setGpsLost(true);
         // No timed toast any more: the standing status line says it for as
@@ -2155,6 +2292,60 @@ export default function Map() {
     // depending on them would re-show the message on every unrelated change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackStatus]);
+
+  // While a trace is held - off the path, back on it short of where it was
+  // left, or without a signal after leaving it - the point it waits at is
+  // marked on the map: that is where the user has to go back to.
+  const lostPointMarkerRef = useRef(null);
+  useEffect(() => {
+    const map = mapRef.current;
+    const at = traceLostPointRef.current;
+    const show = !!map && !!at && isTracingPathRef.current
+      && (trackStatus === "offpath" || trackStatus === "rejoin" || trackStatus === "gps");
+    if (!show) {
+      lostPointMarkerRef.current?.remove();
+      lostPointMarkerRef.current = null;
+      return;
+    }
+    if (!lostPointMarkerRef.current) {
+      const el = document.createElement("div");
+      el.className = "trace-lost-point";
+      el.title = "Go back here to carry on tracing";
+      lostPointMarkerRef.current = new mapboxgl.Marker({ element: el }).setLngLat(at).addTo(map);
+    } else {
+      lostPointMarkerRef.current.setLngLat(at);
+    }
+  }, [trackStatus]); // ending the trace clears the status, and with it the mark
+
+  // A running recording is told the same when location is switched off: it
+  // has no status line of its own, so the toast stands while it is off and
+  // gives way to a short "back on" when it returns.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !isRecordingStarted || isRecordingPaused) return undefined;
+    let off = false;
+    const check = () => {
+      PowerStatus.isLocationEnabled()
+        .then((r) => {
+          if (r?.enabled == null) return;
+          if (!r.enabled && !off) {
+            off = true;
+            showToast({ text: "Location is off - the recording is held until it is back on.", __recLoc: true }, 0);
+          } else if (r.enabled && off) {
+            off = false;
+            setToastMsg((cur) => (cur && typeof cur === "object" && cur.__recLoc ? null : cur));
+            showToast("Location is back on - recording continues.", 2500);
+          }
+        })
+        .catch(() => {});
+    };
+    check();
+    const id = setInterval(check, 3000);
+    return () => {
+      clearInterval(id);
+      if (off) setToastMsg((cur) => (cur && typeof cur === "object" && cur.__recLoc ? null : cur));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRecordingStarted, isRecordingPaused]);
 
   // The user's last fix as state, [lng, lat], so the trace controls can dim
   // when the user is not where they would work. The location control keeps
@@ -2956,7 +3147,8 @@ export default function Map() {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
         if (wasDragged) return;
-        if (isPathModeRef.current) return;
+        // A paused trace or navigation leaves the map's features to be opened.
+        if (isPathModeRef.current && !pausedSession()) return;
         // Embedded features are click-through (see the .embedded rule in
         // Map.css), so this never fires there — the map click handler
         // hit-tests markers and reports them to the embedding page instead.
@@ -3072,7 +3264,7 @@ export default function Map() {
         // otherwise mouseleave would clear the cursor while still over a marker.
         if (!embedInteractRef.current) {
           map.on("mouseenter", hitLayerId, () => {
-            if (!isPathModeRef.current && !isEmbeddedRef.current) map.getCanvas().style.cursor = "alias";
+            if ((!isPathModeRef.current || pausedSession()) && !isEmbeddedRef.current) map.getCanvas().style.cursor = "alias";
           });
           map.on("mouseleave", hitLayerId, () => {
             map.getCanvas().style.cursor = "";
@@ -5030,7 +5222,14 @@ export default function Map() {
             // The status goes first, so this lands in an empty slot rather
             // than fighting the line it replaces.
             syncTrackStatus();
-            showToast("GPS signal back.", 2000);
+            // Lost off the path: the way on is back to where the path was left,
+            // and saying so is the point of the message.
+            showToast(
+              isTracingPathRef.current && gapFromOffPathRef.current && traceLostPointRef.current
+                ? "GPS signal back - go back to the marked point where you left the path to carry on tracing."
+                : "GPS signal back.",
+              isTracingPathRef.current && gapFromOffPathRef.current && traceLostPointRef.current ? 5000 : 2000,
+            );
           }
           lastGoodFixAtRef.current = Date.now();
         }
@@ -5105,8 +5304,10 @@ export default function Map() {
             // Back from a GPS outage further along the line (a tunnel): the
             // stretch in between counts as walked if it could have been
             // covered in the time the signal was gone. Further than that is a
-            // shortcut, and the lost point keeps holding the progress.
-            if (gapMs > 0 && traceLostPointRef.current) {
+            // shortcut, and the lost point keeps holding the progress. Not
+            // when the user was already off the path as the signal went: then
+            // nothing is bridged, and they go back to the point they left.
+            if (gapMs > 0 && traceLostPointRef.current && !gapFromOffPathRef.current) {
               const si0 = routeSplitIndexRef.current;
               const st0 = routeSplitTRef.current;
               const ahead = segmentIndex > si0 || (segmentIndex === si0 && paramT >= st0);
@@ -5154,13 +5355,19 @@ export default function Map() {
               const samples = traceSamplesRef.current;
               const last = samples[samples.length - 1];
               if (!last || passedDist - last[0] >= 10) {
-                const sinceStartS = (Date.now() - traceStartTimeRef.current) / 1000;
+                // Timed by when the fix was TAKEN, not when it is handled:
+                // with the phone closed the web view is held back, and the
+                // fixes gathered meanwhile arrive in a burst when it opens -
+                // stamped "now", a long stretch would take no time at all and
+                // its pace would read 0. Never later than now.
+                const fixAt = Number.isFinite(e.timestamp) && e.timestamp > 0 ? Math.min(e.timestamp, Date.now()) : Date.now();
+                const sinceStartS = (fixAt - traceStartTimeRef.current) / 1000;
                 samples.push([Math.round(passedDist), Math.max(last ? last[1] : 0, Math.round(sinceStartS))]);
               }
             }
-            // Feed the live distance to the route notification (it ticks the
-            // time itself).
-            RecordingNotification.setStats({ slot: "route", distanceText: formatDistance(passedDist) }).catch(() => {});
+            // All walked since Start, a re-route's earlier stretch included.
+            const walked = routePassedBaseRef.current + passedDist;
+            setRoutePassed(walked);
 
             // Update sight colors for passed sights
             if (path.sights) {
@@ -5198,14 +5405,39 @@ export default function Map() {
               }
             }
 
-            // Update remaining distance/duration display
+            // Update remaining distance/duration display. A snapped route has
+            // the router's estimate; a free one has none, so once a minute and
+            // 50 m have shown the pace, the rest is estimated at that pace.
+            let remainingS = null;
             if (routeTotalDistanceRef.current != null) {
               const remaining = Math.max(0, routeTotalDistanceRef.current - passedDist);
               setNavRouteDistance(remaining);
               if (path.routeDuration != null && routeTotalDistanceRef.current > 0) {
-                setNavRouteDuration(path.routeDuration * (remaining / routeTotalDistanceRef.current));
+                remainingS = path.routeDuration * (remaining / routeTotalDistanceRef.current);
+              } else {
+                const elapsedS = routeElapsedS();
+                if (elapsedS >= 60 && walked >= 50) remainingS = remaining / (walked / elapsedS);
               }
+              setNavRouteDuration(remainingS);
             }
+            // The notification: walked · time on the clock · pace (speed on a
+            // bike or in a car). "{time}" is filled in natively each second,
+            // so it is sent only to a build that says it does that; an older
+            // one gets the distance alone. distanceText stays for builds that
+            // do not know `text` at all.
+            const elapsedNow = routeElapsedS();
+            const paceNow = walked >= 20 && elapsedNow > 0
+              ? paceOrSpeed(path.roadSnap || null, elapsedNow / walked, unitsRef.current === "imperial")
+              : null;
+            RecordingNotification.setStats({
+              slot: "route",
+              distanceText: formatDistance(walked),
+              text: notifTimeTokensRef.current
+                ? [formatDistance(walked), "{time}", paceNow].filter(Boolean).join(" · ")
+                : formatDistance(walked),
+            })
+              .then((r) => { if (r?.timeTokens) notifTimeTokensRef.current = true; })
+              .catch(() => {});
 
             // A trace completes only when both hold: the user is standing at the
             // end point, and the whole line has actually been passed — the split
@@ -5228,6 +5460,13 @@ export default function Map() {
             if (isTracingPathRef.current) {
               const unwalked = haversineDistance([passedCoords[passedCoords.length - 1], ...renderedLine.slice(si + 1)]);
               if (unwalked <= TRACE_NEAR_M) completeTracingRef.current?.();
+            } else if (!isOffPathRef.current) {
+              // A navigation finishes on its own at its destination, by the
+              // same test: what is left of the route, along it, is within a
+              // few metres. A little looser than a trace's - nothing is being
+              // recorded, and a car's fix lags further behind.
+              const left = haversineDistance([passedCoords[passedCoords.length - 1], ...renderedLine.slice(si + 1)]);
+              if (left <= (path.roadSnap === "car" ? NAV_ARRIVE_CAR_M : NAV_ARRIVE_M)) completeNavigationRef.current?.();
             }
           }
         }
@@ -5279,7 +5518,11 @@ export default function Map() {
       // the icon and the toast below stay for the idle case, where there is no
       // status line to carry it.
       if (isNavigationTrackingRef.current) {
-        noteLocationBlocked(err?.code === 1 ? "noperm" : "locoff");
+        // Only a refusal says something certain. A timeout or "unavailable"
+        // is a weak signal, not location switched off - that is asked of the
+        // device directly (PowerStatus.isLocationEnabled), and a signal that
+        // merely stops reads as "GPS signal lost" after GPS_LOST_MS.
+        if (err?.code === 1) noteLocationBlocked("noperm");
         return;
       }
       if (!ctrl || ctrl.isTrackingLocation() || ctrl.isTrackingBearing()) return;
@@ -5517,8 +5760,9 @@ export default function Map() {
           }
         }
 
-        // Feature selection: click on finished path opens detail panel
-        if (!isPathModeRef.current && !isEmbeddedRef.current) {
+        // Feature selection: click on finished path opens detail panel - also
+        // while a trace or navigation is paused.
+        if ((!isPathModeRef.current || pausedSession()) && !isEmbeddedRef.current) {
           let hitPath = null;
           for (const p of pathsRef.current) {
             if (!p.isFinished || !p._hitLayerId) continue;
@@ -5568,8 +5812,10 @@ export default function Map() {
           setSheetLevel(preferredSheetLevel.current);
         }
 
-        // Path mode: add vertex or start new path
-        if (isPathModeRef.current) {
+        // Path mode: add vertex or start new path. Not while a trace or
+        // navigation is paused: the click has opened a panel above instead
+        // (a paused route is still reshaped by dragging).
+        if (isPathModeRef.current && !pausedSession()) {
           // A trace is not edited: no vertex is added and, the traced path being
           // finished, no new path is started in its place either.
           if (isTracingPathRef.current) return;
@@ -5641,7 +5887,7 @@ export default function Map() {
 
     // Right click on map: open context menu
     mapRef.current.on("contextmenu", (e) => {
-      if (isPathModeRef.current) return;
+      if (isPathModeRef.current && !pausedSession()) return;
       if (isEmbeddedRef.current) return;
       if (offlineDownloadModeRef.current) return;
       if (featureMenuOpenedRef.current) return;
@@ -5681,7 +5927,7 @@ export default function Map() {
         longPressStartPos = { x: touch.clientX, y: touch.clientY };
         longPressTimer = setTimeout(() => {
           longPressTimer = null;
-          if (isPathModeRef.current) return;
+          if (isPathModeRef.current && !pausedSession()) return;
           if (featureMenuOpenedRef.current) return;
           if (isEmbeddedRef.current) return;
           if (offlineDownloadModeRef.current) return;
@@ -8389,6 +8635,13 @@ export default function Map() {
 
   const queueDelete = (target, type, opts = {}) => {
     if (!target) return;
+    // The path a trace is following goes only once the trace is stopped -
+    // asked first.
+    const sessionPath = sessionStashRef.current?.path ?? (isNavigationModeRef.current ? activePathRef.current : null);
+    if (sessionPath && target === sessionPath) {
+      askStopSession(() => queueDelete(target, type, opts));
+      return;
+    }
     if (pendingDeleteRef.current) commitPendingDelete();
     target._pendingDelete = true;
 
@@ -10352,7 +10605,12 @@ export default function Map() {
     };
     map.on("styledata", onStyle);
     elevDotRef.current = { marker, rangeMarkers, line, cum, total, setGlow, range: null };
-    setElevCursorD(0);
+    // The path being traced starts the blue line where the trace has got to;
+    // any other path, at its start.
+    const tracing = elevDotPath === (sessionStashRef.current?.path ?? activePathRef.current)
+      && (sessionStashRef.current ? sessionStashRef.current.isTracing : isTracingPathRef.current);
+    const reached = tracing ? Math.min(total, haversineDistance(passedPathCoordsRef.current || [])) : 0;
+    setElevCursorD(reached);
     setElevRange(null);
     setElevBrush(null);
     return () => {
@@ -10668,7 +10926,17 @@ export default function Map() {
     centerToCoords(featureMapCoords(selectedFeature));
   };
 
+  // A trace or navigation under way is stopped first - asked.
   const handleFeatureNavigateTo = () => {
+    if (!selectedFeature) return;
+    if (isNavigationModeRef.current || sessionStashRef.current) {
+      const feature = selectedFeature;
+      askStopSession(() => navigateToFeature(feature));
+      return;
+    }
+    navigateToFeature(selectedFeature);
+  };
+  const navigateToFeature = (selectedFeature) => {
     if (!selectedFeature) return;
     if (selectedFeature.type === "marker") {
       const pos = selectedFeature.marker.getLngLat();
@@ -10923,6 +11191,11 @@ export default function Map() {
   const handleFeatureTrace = (pathArg) => {
     const path = pathArg ?? (selectedFeature?.type === "path" ? selectedFeature.path : null);
     if (!path || path.vertices.length < 2) return;
+    // A trace or navigation under way is stopped first - asked.
+    if (isNavigationModeRef.current || sessionStashRef.current) {
+      askStopSession(() => handleFeatureTrace(path));
+      return;
+    }
     const go = (mode) => {
       // The trace takes over the map, so the panel goes — same as entering path
       // editing.
@@ -12454,6 +12727,9 @@ export default function Map() {
     // From the map's context menu the path is drawn on the map itself, so the
     // panels make way for it.
     if (fromContextMenu) closeAllPanels();
+    // A paused trace or navigation steps aside for the new path, and comes
+    // back when it is done.
+    suspendSession();
 
     // Finish any active unfinished path
     if (activePathRef.current && !activePathRef.current.isFinished) {
@@ -12716,8 +12992,10 @@ export default function Map() {
   };
 
   const enterPathRecordingMode = async () => {
-    // Finish any active unfinished path
-    if (activePathRef.current && !activePathRef.current.isFinished) {
+    // Finish any active unfinished path - but not a paused navigation's route,
+    // which is unfinished only so it can be reshaped: a recording runs
+    // alongside a navigation and leaves it as it is.
+    if (activePathRef.current && !activePathRef.current.isFinished && !isNavigationModeRef.current) {
       const prev = activePathRef.current;
       prev.isFinished = true;
       pathHelpersRef.current.hideIntermediateVertices(prev);
@@ -12829,6 +13107,7 @@ export default function Map() {
     newPath.vertices.push({ lngLat: [userLng, userLat], marker: startMarker, path: newPath });
     h.updateVertexStyles(newPath);
 
+    warnIfGpsSaver("recording");
     setIsRecordingStarted(true);
 
     // Recording is independent of bearing tracking — it never moves the camera,
@@ -13130,6 +13409,8 @@ export default function Map() {
           setSelectedFeature({ type: "path", path });
         }
       }
+      // A paused trace or navigation put aside for this editing comes back.
+      restoreSession();
     }
   };
 
@@ -13205,6 +13486,13 @@ export default function Map() {
     const path = pathArg || mapClickMenu?.path;
     if (!pathArg) setMapClickMenu(null);
     if (!path) return;
+    // The path being traced is not edited under the trace: stopping it is
+    // asked first. Any other path is edited with the session put aside.
+    const sessionPath = sessionStashRef.current?.path ?? (isNavigationModeRef.current ? activePathRef.current : null);
+    if (sessionPath && path === sessionPath) {
+      askStopSession(() => handleEditPath(path));
+      return;
+    }
     // A record describes a walk of this exact geometry, so editing has to take
     // the records with it - but it asks first, and a cancelled edit hands them
     // back along with the geometry.
@@ -13220,6 +13508,9 @@ export default function Map() {
   // snapshot can carry them. They cannot be read off the path here - by this
   // point they are already gone.
   const startPathEdit = (path, stashed) => {
+    // A paused trace or navigation steps aside for the edit, and comes back
+    // when it is done.
+    suspendSession();
     setSelectedFeature(null);
     setOpenFeaturesList(false);
     // The camera stays where it is: editing starts from whatever the user is
@@ -13366,8 +13657,11 @@ export default function Map() {
     const lngLat = mapClickMenu.lngLat;
     setMapClickMenu(null);
     if (!lngLat) return;
-    closeAllPanels();
-    startNavigation([lngLat.lng, lngLat.lat]);
+    // A trace or navigation under way is stopped first - asked.
+    askStopSession(() => {
+      closeAllPanels();
+      startNavigation([lngLat.lng, lngLat.lat]);
+    });
   };
 
   // The features list, a feature's details and the offline panel all go.
@@ -13622,6 +13916,20 @@ export default function Map() {
     // A trace can only be joined where it left off (or at the path start).
     if (isTracingPathRef.current && !isUserNearTraceAnchor(path)) return;
 
+    // The route clock (the pill's and the notification's) starts with the
+    // first Start; a resume folds navigation's pause into it.
+    if (!resume || routeStartAtRef.current == null) {
+      warnIfGpsSaver(isTracingPathRef.current ? "tracing" : "navigation");
+      routeStartAtRef.current = Date.now();
+      routePauseAccRef.current = 0;
+      routePauseStartRef.current = null;
+      routePassedBaseRef.current = 0;
+      setRoutePassed(0);
+    } else if (routePauseStartRef.current) {
+      routePauseAccRef.current += Date.now() - routePauseStartRef.current;
+      routePauseStartRef.current = null;
+    }
+
     // The recorded clock starts here, past the anchor guard that can still abort
     // the start. Resuming folds the paused span into the accumulator instead.
     if (isTracingPathRef.current) {
@@ -13681,6 +13989,14 @@ export default function Map() {
           distanceText: formatDistance(haversineDistance(passedPathCoordsRef.current)),
           own: routeOwnsService,
         })
+        .then(() => RecordingNotification.setStats({
+          slot: "route",
+          // Walked so far and the clock; pace joins once there is one.
+          text: notifTimeTokensRef.current
+            ? `${formatDistance(haversineDistance(passedPathCoordsRef.current))} · {time}`
+            : formatDistance(haversineDistance(passedPathCoordsRef.current)),
+        }))
+        .then((r) => { if (r?.timeTokens) notifTimeTokensRef.current = true; })
     ).catch(() => {});
 
     // Take the shared background watcher, so the route keeps being followed with
@@ -13700,6 +14016,73 @@ export default function Map() {
 
   // Put the route back into its editable state — the shape the bar is in before
   // Start, and the one it returns to on Pause.
+  // A paused trace or navigation is put aside while another path is created
+  // or edited: its controls go, the editing bar takes their place, and Done or
+  // Cancel brings them back (restoreSession). Only what the bar shows is put
+  // aside - its clock, notification, location watcher and walked line carry
+  // on as they are, paused.
+  const suspendSession = () => {
+    if (!pausedSession()) return;
+    const path = activePathRef.current;
+    const isTracing = !!isTracingPathRef.current;
+    sessionStashRef.current = {
+      path,
+      isTracing,
+      snapMode,
+      forceMode: !!forceModeRef.current,
+      undo: pathUndoStackRef.current,
+      redo: pathRedoStackRef.current,
+      routeDistance,
+      routeDuration,
+    };
+    // A paused route is editable; it is held still while the other path is
+    // drawn, so it is not changed by a stray drag.
+    if (path && !isTracing) {
+      path.midpoints.forEach((mp) => mp.marker.remove());
+      path.midpoints = [];
+      path.vertices.forEach((v) => v.marker.setDraggable(false));
+    }
+    activePathRef.current = null;
+    isPathModeRef.current = false;
+    setIsPathMode(false);
+    isNavigationModeRef.current = false;
+    setIsNavigationMode(false);
+    isTracingPathRef.current = false;
+    setIsTracingPath(false);
+    pathUndoStackRef.current = [];
+    pathRedoStackRef.current = [];
+    setCanUndo(false);
+    setCanRedo(false);
+    setNavRouteDistance(null);
+    setNavRouteDuration(null);
+  };
+  const restoreSession = () => {
+    const st = sessionStashRef.current;
+    if (!st) return;
+    sessionStashRef.current = null;
+    activePathRef.current = st.path;
+    isPathModeRef.current = true;
+    setIsPathMode(true);
+    isNavigationModeRef.current = true;
+    setIsNavigationMode(true);
+    isTracingPathRef.current = st.isTracing;
+    setIsTracingPath(st.isTracing);
+    setIsNavigationPaused(true);
+    setSnapMode(st.snapMode);
+    forceModeRef.current = st.forceMode;
+    setForceMode(st.forceMode);
+    pathUndoStackRef.current = st.undo;
+    pathRedoStackRef.current = st.redo;
+    setCanUndo(st.undo.length > 0);
+    setCanRedo(st.redo.length > 0);
+    setNavRouteDistance(st.routeDistance);
+    setNavRouteDuration(st.routeDuration);
+    if (st.path) {
+      setPathVertexCount(st.path.vertices.length);
+      if (!st.isTracing) restoreRouteEditing(st.path);
+    }
+  };
+
   const restoreRouteEditing = (path) => {
     if (!path) return;
     const h = pathHelpersRef.current;
@@ -13740,6 +14123,7 @@ export default function Map() {
     if (isTracingPathRef.current && traceStartTimeRef.current != null && !tracePauseStartRef.current) {
       tracePauseStartRef.current = Date.now();
     }
+    if (routeStartAtRef.current != null && !routePauseStartRef.current) routePauseStartRef.current = Date.now();
     // A trace's clock keeps running through a pause (its time is Start to
     // end), so only the notification's title says paused; navigation's clock
     // stops.
@@ -13841,6 +14225,10 @@ export default function Map() {
       passedPathCoordsRef.current = [...passedPathCoordsRef.current, ...offCoords];
     }
 
+    // What was walked on the route left behind - its passed part and the
+    // detour - stays walked: the new route's passed line starts from zero.
+    routePassedBaseRef.current += haversineDistance(passedPathCoordsRef.current);
+
     // Reset off-path state
     isOffPathRef.current = false;
     offPathCoordsRef.current = [];
@@ -13854,8 +14242,9 @@ export default function Map() {
       h.updatePathLine(path);
     }
 
-    // Update total distance and passed path display
-    routeTotalDistanceRef.current = path.routeDistance ?? null;
+    // Update total distance and passed path display. A free route has no
+    // router distance: its line is measured, so the count-down goes on.
+    routeTotalDistanceRef.current = path.routeDistance ?? haversineDistance(h.getRenderedLine(path));
     h.updatePassedPathLine(passedPathCoordsRef.current, path.roadSnap);
   };
 
@@ -13957,6 +14346,11 @@ export default function Map() {
     traceStartTimeRef.current = null;
     tracePauseAccumulatedRef.current = 0;
     tracePauseStartRef.current = null;
+    routeStartAtRef.current = null;
+    routePauseAccRef.current = 0;
+    routePauseStartRef.current = null;
+    routePassedBaseRef.current = 0;
+    setRoutePassed(null);
     setIsNavigationPaused(false);
     setToastMsg(null);
     // Blanking the toast is not enough on its own: the status would put itself
@@ -14071,6 +14465,16 @@ export default function Map() {
   // Reached from the geolocate handler, which is wired up once at map setup.
   completeTracingRef.current = completeTracing;
 
+  // A navigation that has reached its destination ends by itself, as a trace
+  // does at its end point - the route goes, the map is laid flat again and the
+  // user is told. The toast comes after the teardown, which clears toasts.
+  const completeNavigation = () => {
+    if (!isNavigationModeRef.current || isTracingPathRef.current || !isNavigationTrackingRef.current) return;
+    endNavigation();
+    showToast("You have arrived.", 3000);
+  };
+  completeNavigationRef.current = completeNavigation;
+
   const confirmTrackBearing = () => {
     const ctrl = locationControlRef.current;
     if (!ctrl) return;
@@ -14145,6 +14549,7 @@ export default function Map() {
       setCanRedo(false);
       setNavRouteDistance(null);
       setNavRouteDuration(null);
+      restoreSession();
       return;
     }
     const h = pathHelpersRef.current;
@@ -14228,6 +14633,8 @@ export default function Map() {
     setCanRedo(false);
     setNavRouteDistance(null);
     setNavRouteDuration(null);
+    // A paused trace or navigation put aside for this editing comes back.
+    restoreSession();
   };
 
   const handleCenterToPath = () => {
@@ -15818,6 +16225,50 @@ export default function Map() {
           { text: "Cancel", role: "cancel" },
         ]}
       />
+      {/* Battery Saver set to cut GPS with the screen off: said when a
+          recording, trace or navigation starts, with a way to the setting. */}
+      <IonAlert
+        isOpen={!!gpsSaverAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => setGpsSaverAlert(null)}
+        header="Battery saver is on"
+        message={`Battery saver turns GPS off while the screen is off, so the ${gpsSaverAlert === "recording" ? "recording" : gpsSaverAlert === "tracing" ? "tracing" : "navigation"} will stop following you whenever the phone is locked. Turn battery saver off to keep it going in your pocket.`}
+        buttons={[
+          {
+            text: "Open settings",
+            handler: () => { PowerStatus.openBatterySaverSettings().catch(() => {}); },
+          },
+          { text: "Continue", role: "cancel" },
+        ]}
+      />
+      {/* Something that would replace the trace or navigation under way asks
+          first. Stop ends it, then the action runs - from onDidDismiss, so
+          its own toasts and panels land after this has closed. */}
+      <IonAlert
+        isOpen={!!stopSessionAlert}
+        cssClass={alertClass()}
+        onDidDismiss={() => {
+          const run = pendingStopRunRef.current;
+          pendingStopRunRef.current = null;
+          setStopSessionAlert(null);
+          if (run) {
+            if (sessionStashRef.current) restoreSession();
+            endNavigation();
+            setTimeout(run, 0);
+          }
+        }}
+        header={stopSessionAlert?.tracing ? "Stop tracing" : "Stop navigation"}
+        message={stopSessionAlert?.tracing
+          ? "This would stop the tracing that is under way. Stop tracing and continue?"
+          : "This would stop the navigation that is under way. Stop navigation and continue?"}
+        buttons={[
+          {
+            text: stopSessionAlert?.tracing ? "Stop tracing" : "Stop navigation",
+            handler: () => { pendingStopRunRef.current = stopSessionAlert?.run ?? null; },
+          },
+          { text: "Close", role: "cancel" },
+        ]}
+      />
       <IonAlert
         isOpen={!!deleteSelectionAlert}
         cssClass={alertClass()}
@@ -16195,12 +16646,19 @@ export default function Map() {
                     </button>
                   </>
                 )}
-                <button className="cancel-btn" onClick={isNavigationMode ? handleCancelNavigation : handleCancelPathRequest}>
+                <button
+                  // Set as small as "Resume" beside it while paused, so the
+                  // pair match.
+                  className={`cancel-btn${isNavigationMode && isNavigationPaused ? " btn-small-label" : ""}`}
+                  onClick={isNavigationMode ? handleCancelNavigation : handleCancelPathRequest}
+                >
                   Cancel
                 </button>
                 {isNavigationMode ? (
                   <button
-                    className="start-btn"
+                    // "Resume" is set smaller, so it stays on one line in the
+                    // button's width.
+                    className={`start-btn${isNavigationPaused ? " btn-small-label" : ""}`}
                     // A trace starts (or resumes) only where it is anchored, so
                     // away from that point the button dims; a click still says
                     // why (handleStartNavigation -> isUserNearTraceAnchor).
@@ -16278,7 +16736,39 @@ export default function Map() {
               )}
             </>
           )}
-          {routeDistance != null && (
+          {routePassed != null && isNavigationMode ? (() => {
+            // After Start: what is done - walked, time on the clock, pace
+            // (speed on a bike or in a car) - and what is left - distance,
+            // estimated time and arrival. routeTick keeps the clock moving.
+            void routeTick;
+            const elapsedS = routeElapsedS();
+            const mode = activePathRef.current?.roadSnap || null;
+            const imperial = units === "imperial";
+            return (
+              <div className="route-info route-info-live">
+                {gpsLost ? (
+                  <span>GPS lost</span>
+                ) : (
+                  <>
+                    <div className="route-info-row">
+                      <span>{formatDistance(routePassed)}</span>
+                      <span className="route-info-separator">&middot;</span>
+                      <span>{formatHMS(elapsedS)}</span>
+                      <span className="route-info-separator">&middot;</span>
+                      <span>{routePassed >= 20 && elapsedS > 0 ? paceOrSpeed(mode, elapsedS / routePassed, imperial) : "–"}</span>
+                    </div>
+                    <div className="route-info-row">
+                      <span>{routeDistance != null ? formatDistance(routeDistance) : "–"}</span>
+                      <span className="route-info-separator">&middot;</span>
+                      <span>{routeDuration != null ? formatHM(routeDuration) : "–"}</span>
+                      <span className="route-info-separator">&middot;</span>
+                      <span>{routeDuration != null ? formatETA(routeDuration) : "–"}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })() : routeDistance != null && (
             <div className="route-info">
               <span>{gpsLost ? "GPS lost" : formatDistance(routeDistance)}</span>
               {!gpsLost && routeDuration != null && (
@@ -16451,21 +16941,16 @@ export default function Map() {
                 <IonIcon icon={filterOutline} className={featuresFiltered ? "filter-icon-active" : undefined} />
               </ActionIconButton>
               {/* The way out. Importing: Close, which asks before throwing the
-                  opened link or file away. Otherwise always Back - one level
-                  up inside a folder, and at the root there is no level left,
-                  so it stays in place, greyed (the list closes from the map or
-                  by swiping). */}
+                  opened link or file away. Otherwise Close closes the list, at
+                  any level - going up a folder is the breadcrumb's job. (The
+                  details panel ends with Back instead: it returns to here.) */}
               {inImportMode ? (
                 <ActionIconButton label="Close" onClick={handleCloseImport}>
                   <IonIcon icon={closeOutline} />
                 </ActionIconButton>
               ) : (
-                <ActionIconButton
-                  label={openCollection ? "Up one collection" : "At the top"}
-                  onClick={() => { if (openCollection) openCollectionAt(openCollection._parentId ?? null); }}
-                  className={`action-icon-btn${openCollection ? "" : " panel-filter-off"}`}
-                >
-                  <IonIcon icon={arrowBackOutline} />
+                <ActionIconButton label="Close" onClick={closeFeaturePanel}>
+                  <IonIcon icon={closeOutline} />
                 </ActionIconButton>
               )}
               </>
@@ -17900,8 +18385,6 @@ export default function Map() {
                 if (selectedFeature.type === "path") {
                   try { tracedPathLen = haversineDistance(pathHelpersRef.current.getRenderedLine(selectedTarget)); } catch { tracedPathLen = null; }
                 }
-                const paceUnitM = units === "imperial" ? M_PER_MI : 1000;
-                const paceUnit = units === "imperial" ? "min/mi" : "min/km";
                 // Listed in the chosen order; what is stored keeps its own.
                 const [sortField, sortDir] = traceSort.split("-");
                 const sign = sortDir === "asc" ? 1 : -1;
@@ -17929,11 +18412,12 @@ export default function Map() {
                   // finishedAt or durationMs, so it shows its time alone where
                   // a trace shows a range and how long it took.
                   const isSpan = rec.finishedAt != null;
-                  // A trace's average pace: over the distance its samples
-                  // reached, or - for one that kept none - the path's length.
+                  // A trace's average pace (speed on a bike or in a car):
+                  // over the distance its samples reached, or - for one that
+                  // kept none - the path's length.
                   const recDist = rec.samples?.length >= 2 ? rec.samples[rec.samples.length - 1][0] : tracedPathLen;
                   const paceText = isSpan && rec.durationMs != null && recDist > 0
-                    ? `${formatClockSpan((rec.durationMs / 1000 / recDist) * paceUnitM)} ${paceUnit}`
+                    ? paceOrSpeed(rec.mode, rec.durationMs / 1000 / recDist, units === "imperial")
                     : null;
                   const info = [
                     // The date always leads, renamed or not.

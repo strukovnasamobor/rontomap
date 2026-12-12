@@ -69,6 +69,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TileDownloadPlugin.class);
         registerPlugin(RecordingNotificationPlugin.class);
         registerPlugin(ExternalBrowserPlugin.class);
+        registerPlugin(PowerStatusPlugin.class);
 
         super.onCreate(savedInstanceState);
 

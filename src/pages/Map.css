@@ -2517,6 +2517,52 @@ textarea.rename-modal-input {
   color: #999;
 }
 
+/* Where a held trace waits: the point the user left the path at. */
+.trace-lost-point {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ff8800;
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 0 rgba(255, 136, 0, 0.6);
+  animation: trace-lost-pulse 1.6s ease-out infinite;
+  z-index: 3;
+}
+@keyframes trace-lost-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 136, 0, 0.6); }
+  100% { box-shadow: 0 0 0 14px rgba(255, 136, 0, 0); }
+}
+
+/* After Start: two rows - done so far, and still to go. */
+.route-info.route-info-live {
+  height: auto;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 16px;
+  font-size: 15px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.route-info-live .route-info-row:first-child {
+  font-weight: 600;
+}
+.route-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+/* "Resume" in the start button's width, on one line - and Cancel beside it
+   set the same, so the pair match. */
+.actions-group button.btn-small-label {
+  font-size: 11px;
+  padding-left: 2px;
+  padding-right: 2px;
+  letter-spacing: -0.2px;
+}
+
 /* Deliberately unpositioned: the tooltips inside these buttons resolve against
    the pill (.recording-dock .route-info) so they right-align to its edge. */
 .rec-eye-btn,

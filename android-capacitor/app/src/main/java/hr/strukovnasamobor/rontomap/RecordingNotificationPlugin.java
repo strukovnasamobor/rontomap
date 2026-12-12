@@ -10,6 +10,7 @@ import android.os.Build;
 
 import androidx.core.app.NotificationCompat;
 
+import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -63,6 +64,9 @@ public class RecordingNotificationPlugin extends Plugin {
         volatile long pauseAccumulatedMs;
         volatile long pauseStartMs; // 0 = running, >0 = paused since this time
         volatile String distanceText = "";
+        // The whole content line, when JS composes it itself (the route's
+        // "walked · time to go"); null keeps the "elapsed • distance" line.
+        volatile String text = null;
         volatile String title = "";
         volatile boolean running = false;
         // True when this slot has taken over the background-geolocation
@@ -139,6 +143,7 @@ public class RecordingNotificationPlugin extends Plugin {
         synchronized (s) {
             s.title = call.getString("title", "Recording track");
             s.distanceText = call.getString("distanceText", "");
+            s.text = null;
             s.startTimeMs = System.currentTimeMillis();
             s.pauseAccumulatedMs = 0;
             s.pauseStartMs = 0;
@@ -155,8 +160,15 @@ public class RecordingNotificationPlugin extends Plugin {
         if (d != null) s.distanceText = d;
         String t = call.getString("title");
         if (t != null) s.title = t;
+        // An empty text hands the line back to "elapsed • distance".
+        String full = call.getString("text");
+        if (full != null) s.text = full.isEmpty() ? null : full;
         post(s);
-        call.resolve();
+        // Tells JS this build fills in "{time}" in text, so it may send it -
+        // an older build would show the token as it is.
+        JSObject ret = new JSObject();
+        ret.put("timeTokens", true);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -235,7 +247,10 @@ public class RecordingNotificationPlugin extends Plugin {
             }
             long sec = s.elapsedSec();
             String time = String.format(Locale.US, "%02d:%02d", sec / 3600, (sec % 3600) / 60);
-            String text = (s.distanceText == null || s.distanceText.isEmpty())
+            // JS's own line, with "{time}" filled in from this slot's clock, so
+            // the time moves every second between fixes.
+            String text = s.text != null ? s.text.replace("{time}", time)
+                    : (s.distanceText == null || s.distanceText.isEmpty())
                     ? time : time + "  •  " + s.distanceText;
             Intent i = new Intent(ctx, MainActivity.class)
                     .setAction(Intent.ACTION_MAIN)
