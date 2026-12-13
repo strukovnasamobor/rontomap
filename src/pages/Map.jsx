@@ -6841,7 +6841,7 @@ export default function Map() {
     // see: every feature is off the map, save a path being drawn or recorded,
     // or the live route - blanking what the user is in the middle of would be
     // worse than one thing too many.
-    const offlineOpen = !!showOfflineMapsPanelRef.current;
+    const offlineOpen = !!showOfflineMapsPanelRef.current || !!isOfflineDownloadModeRef.current;
     const liveOnly = (p) => !p.isFinished || p === activePath;
     for (const m of markersRef.current) {
       const isSight = !!m._sightPath;
@@ -7032,6 +7032,10 @@ export default function Map() {
   useEffect(() => { showFeaturesListRef.current = showFeaturesList; }, [showFeaturesList]);
   const showOfflineMapsPanelRef = useRef(false);
   useEffect(() => { showOfflineMapsPanelRef.current = showOfflineMapsPanel; }, [showOfflineMapsPanel]);
+  // Drawing a region's rectangle closes the offline panel, but it is still
+  // offline maps: the features stay off the map for it too.
+  const isOfflineDownloadModeRef = useRef(false);
+  useEffect(() => { isOfflineDownloadModeRef.current = isOfflineDownloadMode; }, [isOfflineDownloadMode]);
   useEffect(() => {
     forceModeRef.current = forceMode;
   }, [forceMode]);
@@ -7492,8 +7496,9 @@ export default function Map() {
     // openCollectionId and selectedFeature are both read through refs inside,
     // so they have to be listed here or the map would keep drawing the level
     // the user has just left, or hide the feature they have just opened.
-    // The offline panel takes every feature off the map while it is open.
-  }, [featListFilter, featuresVersion, openCollectionId, selectedFeature, showOfflineMapsPanel, applyFeatureVisibility]);
+    // The offline panel takes every feature off the map while it is open, and
+    // so does drawing a region.
+  }, [featListFilter, featuresVersion, openCollectionId, selectedFeature, showOfflineMapsPanel, isOfflineDownloadMode, applyFeatureVisibility]);
 
   // Clear routing sub-selection when the offline panel closes.
   useEffect(() => {
