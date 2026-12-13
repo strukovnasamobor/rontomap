@@ -146,6 +146,27 @@ public final class TileStore {
     // them so a runtime request normalizes to the same key as the stored tile.
     private static final String[] DROP_PARAMS = {"access_token", "sku", "fresh", "secure", "events", "sdk", "optimize"};
 
+    /** The URL without its language/worldview params, or null if it has none. */
+    static String withoutLanguage(String url) {
+        if (url == null) return null;
+        int q = url.indexOf('?');
+        if (q < 0) return null;
+        int hash = url.indexOf('#', q);
+        String query = hash < 0 ? url.substring(q + 1) : url.substring(q + 1, hash);
+        StringBuilder kept = new StringBuilder();
+        boolean changed = false;
+        for (String part : query.split("&")) {
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            String name = eq < 0 ? part : part.substring(0, eq);
+            if (name.equals("language") || name.equals("worldview")) { changed = true; continue; }
+            if (kept.length() > 0) kept.append('&');
+            kept.append(part);
+        }
+        if (!changed) return null;
+        return url.substring(0, q) + (kept.length() > 0 ? "?" + kept : "");
+    }
+
     private static String stripParams(String query) {
         if (query == null || query.isEmpty()) return "";
         String[] parts = query.split("&");
@@ -226,7 +247,17 @@ public final class TileStore {
     public WebResourceResponse responseForUrl(String url) {
         String key = normalizeCacheKey(url);
         File f = fileForKey(key);
-        if (!f.exists()) return null;
+        if (!f.exists()) {
+            // The map asks for its labels in the phone's language
+            // ("language=hr"); a region downloaded before that was stored
+            // without one. Exact first, then the same request without it, so
+            // those older downloads still answer (labels as downloaded).
+            String bare = withoutLanguage(url);
+            if (bare == null) return null;
+            key = normalizeCacheKey(bare);
+            f = fileForKey(key);
+            if (!f.exists()) return null;
+        }
         try {
             String mime = contentTypeFor(f, key);
             Map<String, String> headers = new HashMap<>();

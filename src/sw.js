@@ -83,6 +83,23 @@ async function dbDelete(id) {
   });
 }
 
+// The map asks for its labels in the browser's language ("language=hr"),
+// while a region downloaded before that was stored without one. Exact first,
+// so each language keeps its own tiles; then the same request without the
+// language, so those older downloads still answer offline (labels as they
+// were downloaded).
+async function matchWithoutLanguage(cache, url) {
+  try {
+    const u = new URL(url, self.location.origin);
+    if (!u.searchParams.has("language") && !u.searchParams.has("worldview")) return undefined;
+    u.searchParams.delete("language");
+    u.searchParams.delete("worldview");
+    return await cache.match(normalizeCacheKey(u.toString()));
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeCacheKey(url) {
   try {
     const u = new URL(url, self.location.origin);
@@ -277,7 +294,8 @@ async function handleMapboxRequest(request) {
       // never gets here while the interceptor can answer, and its Cache
       // Storage holds no tiles to find, so this changes nothing for it.
       const cache = await caches.open(TILES_CACHE);
-      const cached = await cache.match(normalizeCacheKey(request.url));
+      const cached = await cache.match(normalizeCacheKey(request.url))
+        || await matchWithoutLanguage(cache, request.url);
       if (cached) return cached;
       if (isGlyphRequest(request.url)) return emptyGlyphResponse();
       return new Response("", { status: 504, statusText: "Offline" });
@@ -285,7 +303,7 @@ async function handleMapboxRequest(request) {
   }
   const cache = await caches.open(TILES_CACHE);
   const key = normalizeCacheKey(request.url);
-  const cached = await cache.match(key);
+  const cached = await cache.match(key) || await matchWithoutLanguage(cache, request.url);
   if (cached) return cached;
 
   try {

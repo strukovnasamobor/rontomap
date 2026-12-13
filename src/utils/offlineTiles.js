@@ -64,6 +64,15 @@ function appendToken(url, token) {
   return url + (url.includes("?") ? "&" : "?") + "access_token=" + token;
 }
 
+// The map's labels follow the browser's language (Map option language:
+// "auto"), and Mapbox GL then asks every TileJSON with "language=<that>" and
+// gets tile URLs carrying it back. A download asks the same way, so what it
+// stores is the very URLs the map will request.
+function languageParam() {
+  const lang = typeof navigator !== "undefined" ? navigator.language : "";
+  return lang ? `&language=${lang}` : "";
+}
+
 function resolveMapboxUrl(url, token) {
   if (!url) return null;
   if (url.startsWith("mapbox://")) {
@@ -74,7 +83,7 @@ function resolveMapboxUrl(url, token) {
     if (rest.startsWith("fonts/")) {
       return appendToken(`https://api.mapbox.com/fonts/v1/${rest.slice("fonts/".length)}`, token);
     }
-    return appendToken(`https://api.mapbox.com/v4/${rest}.json?secure`, token);
+    return appendToken(`https://api.mapbox.com/v4/${rest}.json?secure${languageParam()}`, token);
   }
   return appendToken(url, token);
 }

@@ -4336,6 +4336,11 @@ export default function Map() {
       zoom: zoom,
       bearing: bearing,
       pitch: pitch,
+      // Labels in the phone's (browser's) language, where the tiles have a
+      // translation - "Hrvatska" on a Croatian phone, "Croatia" on an English
+      // one; the search box follows the same language. A name with no
+      // translation shows in the local language either way.
+      language: "auto",
     });
 
     // Add navigation control
