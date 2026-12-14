@@ -2561,6 +2561,10 @@ export default function Map() {
   const [routingProgress, setRoutingProgress] = useState(null);
   const routingProgressRef = useRef(null);
   useEffect(() => { routingProgressRef.current = routingProgress; }, [routingProgress]);
+  // The suggestion being downloaded, kept apart from the suggestions list -
+  // that list is cleared when the Routing data row is folded, and the row of
+  // a download in progress must stay on show without searching again.
+  const [routingActiveRegion, setRoutingActiveRegion] = useState(null);
   const [routingExpanded, setRoutingExpanded] = useState(false);
 
   const offlineDownloadModeRef = useRef(false);
@@ -15142,6 +15146,7 @@ export default function Map() {
       return;
     }
     try {
+      setRoutingActiveRegion(region);
       setRoutingProgress({ regionId: region.id, phase: "downloading", pct: 0 });
       await OfflineRouting.downloadRoutingData({
         regionId: region.id,
@@ -15756,8 +15761,10 @@ export default function Map() {
     const regions = offlineRegions.filter(
       // A stopped download left its rectangle behind as a row, not as a
       // thing on the map: there are no tiles under it. Hidden regions are
-      // off the map as they always were.
-      (r) => !hiddenRegionIds.has(r.id) && r.incomplete !== "stopped",
+      // off the map as they always were. The region being downloaded is
+      // drawn once, as the downloading one.
+      (r) => !hiddenRegionIds.has(r.id) && r.incomplete !== "stopped" &&
+        !(downloadingRegion && (r.id === downloadingRegion.id || r.id === currentDownloadRegionId)),
     );
     if (downloadingRegion) regions.push({ ...downloadingRegion, id: "__downloading__" });
     const data = {
@@ -15816,7 +15823,7 @@ export default function Map() {
       map.off("style.load", draw);
       map.off("idle", draw);
     };
-  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, hiddenRegionIds, shownRegionId, hoveredRegionId]);
+  }, [showOfflineMapsPanel, offlineRegions, downloadingRegion, currentDownloadRegionId, hiddenRegionIds, shownRegionId, hoveredRegionId]);
 
   // Inside a rectangle the pointer turns to the alias cursor: a click there
   // selects that region rather than closing the panel.
@@ -17426,7 +17433,13 @@ export default function Map() {
         // does in the features list - the row is where the eye to unhide it
         // lives, so taking the row away was taking the way back with it. It is
         // off the map only. (This panel has no filter.)
-        const regionItems = offlineRegions.filter((r) => r.id !== downloadingRegion?.id);
+        // The downloading row stands in for the region being downloaded. A new
+        // region has no id until the backend files it, and from then on the
+        // list holds its record too - so it goes by the download's id as well,
+        // or the region showed twice after the panel was closed and reopened.
+        const regionItems = offlineRegions.filter(
+          (r) => !(downloadingRegion && (r.id === downloadingRegion.id || r.id === currentDownloadRegionId)),
+        );
         let sortedRegions;
         // By name, Base map and Routing data are not regions to be sorted in
         // among the rest: they head the list, in name order for the direction,
@@ -17461,10 +17474,31 @@ export default function Map() {
           return dir * ((a.updatedAt || 0) - (b.updatedAt || 0));
         });
         // Suggestions have no updatedAt; for date-sort we fall back to name-sort to keep stable UX.
-        const sortedRoutingSuggestions = [...routingSuggestions].sort((a, b) => {
+        // Routing data being downloaded or built shows without asking: its
+        // row stays on show with the Routing data row folded, and with the
+        // suggestions gone (they are not kept), so there is no need to
+        // search or unfold to see it, or to stop it.
+        const routingActiveId = routingProgress?.regionId ?? null;
+        const routingActiveIsNew =
+          routingActiveId != null && !routingRegions.some((r) => r.id === routingActiveId);
+        const routingActiveSuggestion = routingActiveIsNew
+          ? routingSuggestions.find((s) => s.id === routingActiveId) ||
+            (routingActiveRegion?.id === routingActiveId ? routingActiveRegion : { id: routingActiveId, name: routingActiveId })
+          : null;
+        const routingSuggestionItems =
+          routingActiveSuggestion && !routingSuggestions.some((s) => s.id === routingActiveId)
+            ? [...routingSuggestions, routingActiveSuggestion]
+            : routingSuggestions;
+        const sortedRoutingSuggestions = [...routingSuggestionItems].sort((a, b) => {
           if (offSortField === "dist") return dir * (distToBbox(a.bbox) - distToBbox(b.bbox));
           return dir * ((a.name || a.id || "").localeCompare(b.name || b.id || ""));
         });
+        const shownRoutingSuggestions = routingExpanded
+          ? sortedRoutingSuggestions
+          : sortedRoutingSuggestions.filter((s) => s.id === routingActiveId);
+        const shownRoutingRegions = routingExpanded
+          ? sortedRoutingRegions
+          : sortedRoutingRegions.filter((r) => r.id === routingActiveId);
         // Region and base rows follow the features list: the mouse over a row
         // lights its rectangle grey, a click or tap selects it.
         // Hover reveals at once and zooms to the region once the pointer rests;
@@ -17569,6 +17603,11 @@ export default function Map() {
                 <span className="panel-list-name">Routing data</span>
                 <span className="panel-list-info">
                   {routingRegions.length === 0 ? "None installed" : `${routingRegions.length} installed`}
+                  {routingActiveId != null && ` · ${
+                    routingProgress.pct >= 0
+                      ? `${routingProgress.phase} ${routingProgress.pct}%`
+                      : (routingProgress.message || routingProgress.phase)
+                  }`}
                 </span>
               </div>
               <ActionIconButton
@@ -17585,7 +17624,7 @@ export default function Map() {
                 )}
               </ActionIconButton>
             </div>
-            {routingExpanded && sortedRoutingSuggestions
+            {shownRoutingSuggestions
               .filter((s) => !routingRegions.some((r) => r.id === s.id))
               .map((s) => {
                 const active = routingProgress?.regionId === s.id;
@@ -17644,7 +17683,7 @@ export default function Map() {
                   </div>
                 );
               })}
-            {routingExpanded && sortedRoutingRegions.map((r) => {
+            {shownRoutingRegions.map((r) => {
               const active = routingProgress?.regionId === r.id;
               const pct = active ? routingProgress.pct : null;
               const indeterminate = active && pct != null && pct < 0;
