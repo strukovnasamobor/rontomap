@@ -211,14 +211,6 @@ function buildDataMessage(localMesgType, fields) {
   return buf;
 }
 
-function encodeString(str, maxLen) {
-  const encoder = new TextEncoder();
-  const encoded = encoder.encode(str || "");
-  const buf = new Uint8Array(maxLen);
-  buf.set(encoded.subarray(0, maxLen - 1)); // leave room for null terminator
-  return buf;
-}
-
 function concatBuffers(buffers) {
   let total = 0;
   for (const b of buffers) total += b.byteLength;
@@ -243,17 +235,6 @@ function getExportCoords(path) {
     return coords.length >= 2 ? coords : path.coords.map((c) => [c.long, c.lat]);
   }
   return path.coords.map((c) => [c.long, c.lat]);
-}
-
-function interpolateSightPosition(path, sight) {
-  const coords = path.coords;
-  const maxSeg = path.isCircuit ? coords.length - 1 : coords.length - 2;
-  const i = Math.min(sight.segmentIndex, maxSeg);
-  if (i < 0 || coords.length < 2) return [coords[0]?.long || 0, coords[0]?.lat || 0];
-  const c1 = coords[i];
-  const c2 = coords[(i + 1) % coords.length];
-  const t = sight.t;
-  return [c1.long + (c2.long - c1.long) * t, c1.lat + (c2.lat - c1.lat) * t];
 }
 
 function isCircuitCoords(coords) {

@@ -1,5 +1,4 @@
-/* eslint-env serviceworker */
-/* global self, caches, indexedDB, fetch, Response */
+// Service worker globals come from eslint.config.js.
 
 const CACHE_VERSION = "v1";
 const APP_CACHE = `rontomap-app-${CACHE_VERSION}`;
@@ -535,7 +534,7 @@ async function handleDownloadRegion(region, tileUrls, source, opts = {}) {
               const cached = await cache.match(key);
               const bytes = Number(cached?.headers.get("content-length")) || 0;
               totalSize += bytes;
-            } catch {}
+            } catch { /* best effort */ }
           }
         } catch (err) {
           failed++;
@@ -660,7 +659,7 @@ async function handleDownloadBase(region, tileUrls, source) {
       );
       await dbDelete(existing.id);
     }
-  } catch {}
+  } catch { /* best effort */ }
   await handleDownloadRegion(
     { ...region, type: "base" },
     tileUrls,
@@ -727,7 +726,11 @@ async function handleRenameRegion(regionId, name, source) {
 async function handleGetRegions(port) {
   try {
     const regions = await dbGetAll();
-    const stripped = regions.map(({ tileUrls, ...r }) => r);
+    const stripped = regions.map((region) => {
+      // tileUrls stays behind: the page has no use for the full list.
+      const { tileUrls: _tileUrls, ...r } = region;
+      return r;
+    });
     if (port) port.postMessage({ type: "REGIONS", regions: stripped });
   } catch (err) {
     if (port)

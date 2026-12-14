@@ -48,7 +48,7 @@ export async function fetchGeofabrikIndex({ force = false } = {}) {
           return cachedIndex;
         }
       }
-    } catch {}
+    } catch { /* best effort */ }
   }
 
   let data;
@@ -65,7 +65,7 @@ export async function fetchGeofabrikIndex({ force = false } = {}) {
           },
         });
         await cache.put(INDEX_URL, synthetic);
-      } catch {}
+      } catch { /* best effort */ }
     }
   } else {
     const res = await fetch(INDEX_URL, { cache: "no-cache" });
@@ -75,7 +75,7 @@ export async function fetchGeofabrikIndex({ force = false } = {}) {
       try {
         const cache = await caches.open(CACHE_NAME);
         await cache.put(INDEX_URL, res);
-      } catch {}
+      } catch { /* best effort */ }
     }
   }
 

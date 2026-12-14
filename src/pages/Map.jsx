@@ -333,8 +333,6 @@ const buildOfflineStyleConfigs = () => [
   { styleId: MAP_STYLE_IDS.rontomap_streets_dark,  minZoom: REGION_MIN_ZOOM, maxZoom: OFFLINE_MAX_ZOOM },
 ];
 
-const expectedOfflineMaxZoom = () => OFFLINE_MAX_ZOOM;
-
 const formatBytes = (bytes) => {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
   const kb = bytes / 1024;
@@ -1710,14 +1708,14 @@ export default function Map() {
     return storedIdMapStyle ? storedIdMapStyle : "rontomap_streets_light";
   });
   const [mapStyle, setMapStyle] = useState("");
-  const [defaultCenter, setDefaultCenter] = useState([0, 0]);
-  const [defaultZoom, setDefaultZoom] = useState(1);
-  const [defaultZoomOnQueryParams, setDefaultZoomOnQueryParams] = useState(20);
-  const [defaultZoomOnUserTrackingLocation, setDefaultZoomOnUserTrackingLocation] = useState(14);
-  const [defaultZoomOnUserTrackingBearing, setDefaultZoomOnUserTrackingBearing] = useState(18);
-  const [defaultPitch, setDefaultPitch] = useState(0);
-  const [defaultPitchOnUserTrackingBearing, setDefaultPitchOnUserTrackingBearing] = useState(60);
-  const [defaultBearing, setDefaultBearing] = useState(0);
+  const [defaultCenter] = useState([0, 0]);
+  const [defaultZoom] = useState(1);
+  const [defaultZoomOnQueryParams] = useState(20);
+  const [defaultZoomOnUserTrackingLocation] = useState(14);
+  const [defaultZoomOnUserTrackingBearing] = useState(18);
+  const [defaultPitch] = useState(0);
+  const [defaultPitchOnUserTrackingBearing] = useState(60);
+  const [defaultBearing] = useState(0);
   const [showAbout, setShowAbout] = useState(false);
   const [units, setUnitsState] = useState(detectUnits);
   // Read by formatDistance, which also runs from native notification and map
@@ -1741,8 +1739,8 @@ export default function Map() {
     scaleControlRef.current?.setUnit(units);
     try { setContourUnits(mapRef.current, units); } catch { /* style mid-change: re-added in the new units */ }
   }, [units]);
-  const [markerMenu, setMarkerMenu] = useState(null); // { marker }
-  const [menuPos, setMenuPos] = useState({ x: 0, y: 0 });
+  const [markerMenu] = useState(null); // { marker }
+  const [, setMenuPos] = useState({ x: 0, y: 0 });
   const [mapClickMenu, setMapClickMenu] = useState(null); // { lngLat, x, y }
   // When the context menu was last closed by a gesture outside it (a drag or a
   // held press): the release that ends that gesture can reach the map, and the
@@ -2473,9 +2471,9 @@ export default function Map() {
   const [showOfflineMapsPanel, setShowOfflineMapsPanel] = useState(false);
   const [isOfflineDownloadMode, setIsOfflineDownloadMode] = useState(false);
   const [offlineTileEstimate, setOfflineTileEstimate] = useState(null);
-  const [currentMapZoom, setCurrentMapZoom] = useState(14);
+  const [, setCurrentMapZoom] = useState(14);
   const [downloadProgress, setDownloadProgress] = useState(null);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [, setIsDownloading] = useState(false);
   const [currentDownloadRegionId, setCurrentDownloadRegionId] = useState(null);
   const [downloadingRegion, setDownloadingRegion] = useState(null);
   const downloadingRegionRef = useRef(null);
@@ -3881,7 +3879,6 @@ export default function Map() {
         if (vertexEntry.force && path.roadSnap && path.snappedSegments) {
           // Render stale snapped segments + live force lines from current vertex positions
           const verts = path.vertices;
-          const vi = verts.indexOf(vertexEntry);
           const mainColor = path.isRoute ? "#0091ff" : path.isTrack ? "#ff0000" : "#ff6f00";
           const features = [];
           // Keep stale snapped/offset segments
@@ -4332,7 +4329,7 @@ export default function Map() {
             pitch: map.getPitch(),
           }),
         );
-      } catch {}
+      } catch { /* best effort */ }
     };
 
     // Get camera params from the URL
@@ -6756,6 +6753,8 @@ export default function Map() {
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibility);
     };
+    // The map is made once; the defaults are its starting values only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Handle file open from Android intent (e.g. opening a .gpx from Files app)
@@ -6846,6 +6845,8 @@ export default function Map() {
     if (window.__importFileData) handleFileOpen();
 
     return () => window.removeEventListener("rontomap-file-open", handleFileOpen);
+    // Attached once: the functions it calls read their state through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Share link delivered into an already-running app (Android onNewIntent →
@@ -7248,6 +7249,8 @@ export default function Map() {
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
+    // Attached once: the handlers it calls read their state through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // WASD keys for map navigation (mirrors arrow key behavior)
@@ -7327,6 +7330,9 @@ export default function Map() {
       }
     });
     return () => { listener.then((l) => l.remove()); };
+    // undoPath only works through refs; listing it would re-attach the
+    // back button listener on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPathMode]);
 
   // PWA back button: undo path action via popstate history guards (standalone mode only)
@@ -7358,6 +7364,9 @@ export default function Map() {
       window.removeEventListener("popstate", handler);
       if (depth > 0) window.history.go(-depth);
     };
+    // undoPath only works through refs; listing it would re-run this on
+    // every render and push the history guards again each time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPathMode]);
 
   // Show the context dot at the click location while the map context menu is
@@ -7849,23 +7858,6 @@ export default function Map() {
     };
   }, [shownRegionId]);
 
-  const handleCenterToMarker = () => {
-    mapRef.current.easeTo({
-      center: markerMenu.marker.getLngLat(),
-      padding: { top: 0, bottom: 0, left: 0, right: 0 },
-      duration: 500,
-    });
-    setMarkerMenu(null);
-  };
-
-  const handleFlyToMarker = () => {
-    const marker = markerMenu.marker;
-    setMarkerMenu(null);
-    if (!marker) return;
-    const map = mapRef.current;
-    map.flyTo({ center: marker.getLngLat(), zoom: 18, duration: 1500 });
-  };
-
   // --- URL builders (centralized; used by all share/embed handlers) ---
 
   const buildBaseParams = () => {
@@ -7973,18 +7965,6 @@ export default function Map() {
       // Clipboard may be unavailable in some embedded contexts.
     }
     showToast(`${kind} copied.`, 2000);
-  };
-
-  const handleCopyLinkMarker = () => {
-    const url = buildMarkerUrl(markerMenu.marker);
-    setMarkerMenu(null);
-    shareOrCopy({ url, kind: "Link" });
-  };
-
-  const handleCopyMarkerCode = () => {
-    const code = buildEmbedCode(buildMarkerUrl(markerMenu.marker));
-    setMarkerMenu(null);
-    shareOrCopy({ text: code, kind: "Embed code" });
   };
 
   // The payload behind a multi-feature link: the same scope the export uses,
@@ -8507,27 +8487,6 @@ export default function Map() {
       baseName: folder.name || "collection",
       subject: `"${folder.name || "Collection"}"`,
     };
-  };
-
-  const handleExportPath = () => {
-    const path = mapClickMenu?.path;
-    setMapClickMenu(null);
-    if (!path) return;
-    const data = collectPath(path, serializeSnappedSegments, captureCamera());
-    const baseName = path.name || (path.isTrack ? "track" : "path");
-    setExportAlert({ data, scope: { type: "path", path: data.paths[0] }, baseName });
-  };
-
-  const handleExportMarker = () => {
-    const marker = markerMenu?.marker;
-    setMarkerMenu(null);
-    if (!marker) return;
-    const data = collectMarker(marker, captureCamera());
-    const baseName = marker._markerName || (marker._sightPath ? "sight" : "marker");
-    // isSight is carried because the scope's marker is the SERIALISED point,
-    // which no longer knows it came off a path - and that is exactly what the
-    // user has to be told before the file is written.
-    setExportAlert({ data, scope: { type: "marker", marker: data.markers[0] }, baseName });
   };
 
   // How many sights this export would carry, counted on the paths it actually
@@ -9407,24 +9366,6 @@ export default function Map() {
   };
   importFromLinkRef.current = importFromLink;
 
-  const handleDeleteMarker = (target) => {
-    const marker = target || markerMenu?.marker;
-    if (!marker) return;
-    const type = marker._sightPath ? "sight" : "marker";
-    if (!target) setMarkerMenu(null);
-    queueDelete(marker, type);
-  };
-
-  // Same operation as the panel's "Detach sight", just reached from the marker
-  // menu — defined below in this component, so it is bound by the time a click
-  // can run this handler.
-  const handleDetachSight = () => {
-    const marker = markerMenu?.marker;
-    if (!marker) return;
-    handleFeatureDetachSight(marker);
-    setMarkerMenu(null);
-  };
-
   const confirmAttachSight = () => {
     const pending = pendingAttachSightRef.current;
     if (!pending) return;
@@ -9475,14 +9416,6 @@ export default function Map() {
     }
     if (selectedFeatureListRef === marker) setSelectedFeatureListRef(newMarker);
     bumpFeaturesVersion();
-  };
-
-  const handleSetNameMarker = (target) => {
-    const marker = target || markerMenu?.marker;
-    if (!marker) return;
-    namingTargetRef.current = { type: "marker", target: marker };
-    if (!target) setMarkerMenu(null);
-    setNameAlert(true);
   };
 
   const openRenameFromListItem = (item) => {
@@ -10233,7 +10166,6 @@ export default function Map() {
     } catch (e) {
       console.warn("Failed to persist saved features", e);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const hydrateSavedFeatures = useCallback(() => {
@@ -10392,7 +10324,6 @@ export default function Map() {
     } catch (e) {
       console.warn("Failed to hydrate saved features", e);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bumpFeaturesVersion]);
 
   persistSavedFeaturesRef.current = persistSavedFeatures;
@@ -11950,8 +11881,6 @@ export default function Map() {
     if (showOfflineMapsPanel) setShowOfflineMapsPanel(false);
     else closeFeaturePanel();
   };
-  const getSheetPeekHeight = () => Math.round(window.innerHeight * 0.25);
-
   const sheetDragStart = (clientY) => {
     sheetDragRef.current.startY = clientY;
     sheetDragRef.current.dragging = true;
@@ -13205,7 +13134,7 @@ export default function Map() {
         ctrl._lastPostionLong = userLng;
         ctrl._lastPostionLat = userLat;
         noteUserFix(userLng, userLat);
-      } catch (err) {
+      } catch {
         showToast("Could not get your location.", 2000);
         handleStopPathRecording();
         return;
@@ -13769,28 +13698,6 @@ export default function Map() {
     bumpFeaturesVersion();
   };
 
-  const handleDeletePath = (pathArg) => {
-    const path = pathArg || mapClickMenu?.path;
-    if (!pathArg) setMapClickMenu(null);
-    if (!path) return;
-    setDeletePathAlert(path);
-  };
-
-  const handleNavigateToMarker = () => {
-    const marker = markerMenu.marker;
-    setMarkerMenu(null);
-    if (!marker) return;
-    const pos = marker.getLngLat();
-    startNavigation([pos.lng, pos.lat]);
-  };
-
-  const handleNavigateToPath = () => {
-    const path = mapClickMenu.path;
-    setMapClickMenu(null);
-    if (!path || path.vertices.length === 0) return;
-    startNavigation(path.vertices[0].lngLat);
-  };
-
   const handleNavigateHere = () => {
     const lngLat = mapClickMenu.lngLat;
     setMapClickMenu(null);
@@ -13807,20 +13714,6 @@ export default function Map() {
     setSelectedFeature(null);
     setOpenFeaturesList(false);
     setShowOfflineMapsPanel(false);
-  };
-
-  const handleTracePath = () => {
-    const path = mapClickMenu.path;
-    setMapClickMenu(null);
-    if (!path || path.vertices.length < 2) return;
-    if (!isUserNearTraceAnchor(path)) return;
-    // A trace keeps the path's own snapping — a free-drawn path is traced free.
-    const go = () => confirmTracePath(path.roadSnap ?? null, path);
-    if (!canRecordWalks()) {
-      setTraceWebAlert({ run: go });
-      return;
-    }
-    go();
   };
 
   const confirmTracePath = async (mode, path) => {
@@ -13956,7 +13849,7 @@ export default function Map() {
         ctrl._lastPostionLat = userLat;
         noteUserFix(userLng, userLat);
         if (pos.coords.heading) ctrl._lastPositionBearing = pos.coords.heading;
-      } catch (err) {
+      } catch {
         showToast("Could not get your location.", 2000);
         return;
       }
@@ -14809,18 +14702,6 @@ export default function Map() {
     restoreSession();
   };
 
-  const handleCenterToPath = () => {
-    const path = mapClickMenu.path;
-    setMapClickMenu(null);
-    centerToCoords(pathMapCoords(path));
-  };
-
-  const handleFlyToPath = () => {
-    const path = mapClickMenu.path;
-    setMapClickMenu(null);
-    flyToCoords(pathMapCoords(path));
-  };
-
   const handleAddSight = () => {
     const path = mapClickMenu.path;
     const lngLat = mapClickMenu.lngLat;
@@ -14851,31 +14732,6 @@ export default function Map() {
     // or the new sight is gone on reload.
     persistSavedFeaturesRef.current?.();
     bumpFeaturesVersion();
-  };
-
-  const handleSetPathName = (pathArg) => {
-    const path = pathArg || mapClickMenu?.path;
-    if (!pathArg) setMapClickMenu(null);
-    if (path && path.vertices.length > 0) {
-      namingTargetRef.current = { type: "path", target: path };
-      setNameAlert(true);
-    }
-  };
-
-  const handleCopyLinkPath = () => {
-    const path = mapClickMenu?.path;
-    setMapClickMenu(null);
-    if (!path) return;
-    const url = buildPathUrl(path);
-    if (url) shareOrCopy({ url, kind: "Link" });
-  };
-
-  const handleCopyEmbeddedPath = () => {
-    const path = mapClickMenu?.path;
-    setMapClickMenu(null);
-    if (!path) return;
-    const url = buildPathUrl(path);
-    if (url) shareOrCopy({ text: buildEmbedCode(url), kind: "Embed code" });
   };
 
 
@@ -15260,6 +15116,8 @@ export default function Map() {
     const cfgs = buildOfflineStyleConfigs();
     const { tileCount, estimatedBytes } = estimateOfflineDownload(b, cfgs);
     setOfflineTileEstimate({ tileCount, estimatedBytes });
+    // getOfflineRectBounds is re-made every render but only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Flatten the map (north + 0 pitch) and disable rotate/tilt gestures while
@@ -15274,17 +15132,17 @@ export default function Map() {
     if (!offlineFlowActive) return;
 
     map.easeTo({ bearing: 0, pitch: 0, duration: 200 });
-    try { map.dragRotate?.disable(); } catch {}
-    try { map.touchZoomRotate?.disableRotation(); } catch {}
-    try { map.touchPitch?.disable?.(); } catch {}
-    try { map.keyboard?.disableRotation?.(); } catch {}
+    try { map.dragRotate?.disable(); } catch { /* best effort */ }
+    try { map.touchZoomRotate?.disableRotation(); } catch { /* best effort */ }
+    try { map.touchPitch?.disable?.(); } catch { /* best effort */ }
+    try { map.keyboard?.disableRotation?.(); } catch { /* best effort */ }
 
     return () => {
       offlineFlowActiveRef.current = false;
-      try { map.dragRotate?.enable(); } catch {}
-      try { map.touchZoomRotate?.enableRotation(); } catch {}
-      try { map.touchPitch?.enable?.(); } catch {}
-      try { map.keyboard?.enableRotation?.(); } catch {}
+      try { map.dragRotate?.enable(); } catch { /* best effort */ }
+      try { map.touchZoomRotate?.enableRotation(); } catch { /* best effort */ }
+      try { map.touchPitch?.enable?.(); } catch { /* best effort */ }
+      try { map.keyboard?.enableRotation?.(); } catch { /* best effort */ }
     };
   }, [showOfflineMapsPanel, isOfflineDownloadMode]);
 
@@ -15446,6 +15304,8 @@ export default function Map() {
       offlineRectBoundsRef.current = null;
       offlineRectDetachedRef.current = false;
     };
+    // getOfflineRectBounds is re-made every render but only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOfflineDownloadMode, computeOfflineEstimate]);
 
   const handleOpenOfflineMaps = () => {
@@ -15612,7 +15472,7 @@ export default function Map() {
     // check would otherwise still see no base map and download it all again.
     if (ok) offlineBaseMapRef.current = { ...baseRegion, updatedAt: Date.now() };
     return ok;
-  }, [offlineBaseMap, refreshOfflineRegions]);
+  }, [offlineBaseMap]);
 
   const handleConfirmOfflineDownload = async () => {
     const b = getOfflineRectBounds();
@@ -15633,7 +15493,7 @@ export default function Map() {
     const selectedKeys = Object.keys(MAP_STYLE_IDS);
     const styleConfigs = buildOfflineStyleConfigs();
 
-    try { await navigator.storage?.persist?.(); } catch {}
+    try { await navigator.storage?.persist?.(); } catch { /* best effort */ }
 
     setIsDownloading(true);
     setDownloadProgress({ done: 0, total: 1, percent: 0 });
@@ -15949,7 +15809,7 @@ export default function Map() {
           bounds: b,
           regionName: region.name,
         });
-      } catch {}
+      } catch { /* best effort */ }
     }
     return started;
   };
@@ -16020,9 +15880,9 @@ export default function Map() {
   // Removes one region's tiles and routing data; the caller refreshes the list.
   const deleteOfflineRegionData = async (region, { keepRouting = false } = {}) => {
     if (isNativeAndroid()) {
-      try { await TileDownload.deleteRegion({ regionId: region.id }); } catch {}
+      try { await TileDownload.deleteRegion({ regionId: region.id }); } catch { /* best effort */ }
       if (!keepRouting) {
-        try { await OfflineRouting.deleteRoutingData({ regionId: region.id }); } catch {}
+        try { await OfflineRouting.deleteRoutingData({ regionId: region.id }); } catch { /* best effort */ }
       }
     } else {
       const sw = await getActiveServiceWorker();
@@ -16050,10 +15910,10 @@ export default function Map() {
   // The base map, and with it every region - their tiles sit on top of it.
   const deleteOfflineBase = async ({ keepRouting = false } = {}) => {
     if (isNativeAndroid()) {
-      try { await TileDownload.deleteBase(); } catch {}
+      try { await TileDownload.deleteBase(); } catch { /* best effort */ }
       if (!keepRouting) {
         for (const r of offlineRegions) {
-          try { await OfflineRouting.deleteRoutingData({ regionId: r.id }); } catch {}
+          try { await OfflineRouting.deleteRoutingData({ regionId: r.id }); } catch { /* best effort */ }
         }
       }
     } else {
@@ -16093,7 +15953,7 @@ export default function Map() {
   // Saved through the same channel whether a new name or a cleared one.
   const saveRegionName = async (target, name) => {
     if (isNativeAndroid()) {
-      try { await TileDownload.renameRegion({ regionId: target.id, name }); } catch {}
+      try { await TileDownload.renameRegion({ regionId: target.id, name }); } catch { /* best effort */ }
       refreshOfflineRegions();
     } else {
       const sw = await getActiveServiceWorker();
@@ -16108,9 +15968,9 @@ export default function Map() {
       ? baseDownloadIdRef.current
       : currentDownloadRegionId;
     if (isNativeAndroid()) {
-      try { await TileDownload.cancel({ regionId }); } catch {}
+      try { await TileDownload.cancel({ regionId }); } catch { /* best effort */ }
       if (regionId != null) {
-        try { await OfflineRouting.deleteRoutingData({ regionId }); } catch {}
+        try { await OfflineRouting.deleteRoutingData({ regionId }); } catch { /* best effort */ }
       }
     } else {
       const sw = await getActiveServiceWorker();

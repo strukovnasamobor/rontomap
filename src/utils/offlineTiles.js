@@ -424,7 +424,7 @@ function findNearestCalibration(prefix, targetZk) {
         best = v;
       }
     }
-  } catch {}
+  } catch { /* best effort */ }
   return best;
 }
 
@@ -444,7 +444,7 @@ function setCalibration(zk, multiplier) {
   if (!Number.isFinite(multiplier) || multiplier <= 0) return;
   try {
     localStorage.setItem(`${CALIBRATION_KEY}:${zk}`, String(multiplier));
-  } catch {}
+  } catch { /* best effort */ }
 }
 
 function getBytesPerTile(zk) {
@@ -470,7 +470,7 @@ export function recordActualDownload(tileCount, sizeBytes, styleConfigs) {
     console.info(
       `offlineTiles: size calibration updated [${zk}] \u2192 bytes/tile = ${bytesPerTile.toFixed(0)} (tiles=${tileCount}, bytes=${sizeBytes})`,
     );
-  } catch {}
+  } catch { /* best effort */ }
 }
 
 export async function calculateTileUrls(bounds, styleConfigs, accessToken, padTiles = 0) {
