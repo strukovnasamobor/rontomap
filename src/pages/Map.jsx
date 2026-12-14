@@ -6,7 +6,7 @@ import PowerStatus from "../plugins/PowerStatus";
 import OfflineRouting from "../plugins/OfflineRouting";
 import TileDownload from "../plugins/TileDownload";
 import RecordingNotification from "../plugins/RecordingNotification";
-import { calculateTileUrls, estimateOfflineDownload, recordActualDownload } from "../utils/offlineTiles";
+import { calculateTileUrls, estimateOfflineDownload, recordActualDownload, setTileLanguage } from "../utils/offlineTiles";
 import { suggestRegions as suggestGeofabrikRegions, headPbfSize, formatBytes as formatBytesGeofabrik, pbfUrlForRegion } from "../utils/geofabrikIndex";
 import { useIonViewWillEnter, IonAlert, IonIcon } from "@ionic/react";
 import {
@@ -405,6 +405,19 @@ const FREE_ETA_MIN_M = 30;
 // arrived and finishes by itself.
 const NAV_ARRIVE_M = 20;
 const NAV_ARRIVE_CAR_M = 35;
+// Why there is no location while following a route or trace, as the info box
+// and the notification name it: what the device said (location switched off,
+// permission taken away) outranks the plain fact that fixes stopped coming.
+const noLocationLabel = (trackStatus, gpsLost) =>
+  trackStatus === "locoff" ? "Location off"
+    : trackStatus === "noperm" ? "No location permission"
+      : gpsLost || trackStatus === "gps" ? "GPS lost"
+        : null;
+
+// The first Android build (versionCode) whose offline tile store answers a
+// labelled request ("language=hr") from a region downloaded without one.
+const MAP_LANGUAGE_MIN_BUILD = 13;
+
 // Following the user with the bearing keeps them this far below the centre.
 const FOLLOW_BEARING_OFFSET_Y = 120;
 // Whether lngLat is far from where the followed view keeps the user (the
@@ -2159,6 +2172,10 @@ export default function Map() {
   // as opposed to them merely not arriving. Set from the two error paths and
   // cleared by the first good fix.
   const locBlockedRef = useRef(null);
+  // The last cause seen since the last good fix. It outlives locBlockedRef,
+  // which the location poll clears as soon as location is back on, so the
+  // "back" message can still name what had stopped the fixes.
+  const lastBlockCauseRef = useRef(null);
   // Fixes the system flagged as mocked, in a row. One is a quirk - a fused
   // provider, a car mount, a paired watch - two is somebody faking a walk.
   const mockedFixRunRef = useRef(0);
@@ -2202,6 +2219,16 @@ export default function Map() {
   const noteLocationBlocked = (kind) => {
     if (locBlockedRef.current === kind) return;
     locBlockedRef.current = kind;
+    lastBlockCauseRef.current = kind;
+    // A trace treats location switched off or taken away like leaving the
+    // path: the progress is pinned at the last point walked, nothing done
+    // without location is bridged when it comes back (unlike a signal lost in
+    // a tunnel), and the user has to go back to that point to carry on.
+    if (isTracingPathRef.current && isNavigationTrackingRef.current && !traceLostPointRef.current) {
+      const passed = passedPathCoordsRef.current;
+      if (passed.length > 0) traceLostPointRef.current = passed[passed.length - 1];
+      gapFromOffPathRef.current = true;
+    }
     syncTrackStatus();
   };
 
@@ -2235,9 +2262,13 @@ export default function Map() {
     const text = status === "gps"
       ? `GPS signal lost - ${isTracingPathRef.current ? "tracing" : "navigation"} continues when it is back.`
       : status === "noperm"
-        ? `Location permission was taken away - ${isTracingPathRef.current ? "tracing" : "navigation"} is held until it is given back.`
+        ? (isTracingPathRef.current
+          ? "Location permission was taken away - give it back, then go back to the marked point to carry on tracing."
+          : "Location permission was taken away - navigation is held until it is given back.")
         : status === "locoff"
-          ? `Location is off - ${isTracingPathRef.current ? "tracing" : "navigation"} is held until it is back on.`
+          ? (isTracingPathRef.current
+            ? "Location is off - turn it on, then go back to the marked point to carry on tracing."
+            : "Location is off - navigation is held until it is back on.")
           : status === "offpath"
         ? "Off the path - go back to the marked point where you left it to carry on tracing."
         : status === "rejoin"
@@ -2247,6 +2278,15 @@ export default function Map() {
     // toast clears only its own kind, so neither wipes the other by accident.
     return { text, __status: status };
   };
+  // Navigation's notification line is what is left, which no location can
+  // tell any more - so while there is none it says why, by the same name as
+  // the info box. A trace's line (walked and the clock) carries on. The next
+  // usable fix on the route writes the figures back.
+  useEffect(() => {
+    if (!isNavigationTrackingRef.current || isTracingPathRef.current) return;
+    const label = noLocationLabel(trackStatus, gpsLostRef.current);
+    if (label) RecordingNotification.setStats({ slot: "route", text: label, distanceText: label }).catch(() => {});
+  }, [trackStatus]);
   // While a route or trace is being followed, notice when usable fixes stop
   // coming. Nothing is paused - the user is still moving, and the trace's
   // clock keeps running - they are only told why the progress stands still.
@@ -2280,12 +2320,6 @@ export default function Map() {
         gapFromOffPathRef.current = !!isOffPathRef.current || !!traceLostPointRef.current;
         gpsLostRef.current = true;
         setGpsLost(true);
-        // Navigation's notification line is what is left, which a lost signal
-        // can no longer tell; a trace's - walked and the clock - carries on.
-        // The next usable fix on the route writes the figures back.
-        if (!isTracingPathRef.current) {
-          RecordingNotification.setStats({ slot: "route", text: "GPS lost", distanceText: "GPS lost" }).catch(() => {});
-        }
         // No timed toast any more: the standing status line says it for as
         // long as it is true, and stops saying it the moment it is not.
         syncTrackStatus();
@@ -2332,7 +2366,8 @@ export default function Map() {
     const map = mapRef.current;
     const at = traceLostPointRef.current;
     const show = !!map && !!at && isTracingPathRef.current
-      && (trackStatus === "offpath" || trackStatus === "rejoin" || trackStatus === "gps");
+      && (trackStatus === "offpath" || trackStatus === "rejoin" || trackStatus === "gps"
+        || trackStatus === "locoff" || trackStatus === "noperm");
     if (!show) {
       lostPointMarkerRef.current?.remove();
       lostPointMarkerRef.current = null;
@@ -4351,12 +4386,29 @@ export default function Map() {
       zoom: zoom,
       bearing: bearing,
       pitch: pitch,
-      // Labels in the phone's (browser's) language, where the tiles have a
-      // translation - "Hrvatska" on a Croatian phone, "Croatia" on an English
-      // one; the search box follows the same language. A name with no
-      // translation shows in the local language either way.
-      language: "auto",
     });
+    // Labels in the phone's (browser's) language, where the tiles have a
+    // translation - "Hrvatska" on a Croatian phone, "Croatia" on an English
+    // one; the search box follows the same language. A name with no
+    // translation shows in the local language either way. The tiles are then
+    // asked for with "language=", and region downloads ask the same way
+    // (setTileLanguage). In the Android app only from build 13 on: that is the
+    // build whose offline store also answers such a request from a region
+    // downloaded without a language - an older one would leave those regions
+    // blank offline.
+    const enableMapLanguage = () => {
+      const map = mapRef.current;
+      if (!map || !navigator.language) return;
+      setTileLanguage(navigator.language);
+      map.setLanguage("auto");
+    };
+    if (!Capacitor.isNativePlatform()) {
+      enableMapLanguage();
+    } else {
+      CapApp.getInfo()
+        .then((info) => { if (Number(info?.build) >= MAP_LANGUAGE_MIN_BUILD) enableMapLanguage(); })
+        .catch(() => {});
+    }
 
     // Add navigation control
     mapRef.current.once("load", () => {
@@ -5287,6 +5339,8 @@ export default function Map() {
           // A usable fix is the end of whatever was blocking them, whichever of
           // the two it was - and it arrives here, through the WebView, as often
           // as through the native watcher.
+          const wasBlocked = locBlockedRef.current || lastBlockCauseRef.current;
+          lastBlockCauseRef.current = null;
           if (locBlockedRef.current) {
             locBlockedRef.current = null;
             syncTrackStatus();
@@ -5301,10 +5355,18 @@ export default function Map() {
             syncTrackStatus();
             // Lost off the path: the way on is back to where the path was left,
             // and saying so is the point of the message.
+            // Named after what had stopped it: location switched off, the
+            // permission taken away, or just a weak signal.
+            const backText =
+              wasBlocked === "locoff"
+                ? "Location back on"
+                : wasBlocked === "noperm"
+                  ? "Location permission back"
+                  : "GPS signal back";
             showToast(
               isTracingPathRef.current && gapFromOffPathRef.current && traceLostPointRef.current
-                ? "GPS signal back - go back to the marked point where you left the path to carry on tracing."
-                : "GPS signal back.",
+                ? `${backText} - go back to the marked point where you left the path to carry on tracing.`
+                : `${backText}.`,
               isTracingPathRef.current && gapFromOffPathRef.current && traceLostPointRef.current ? 5000 : 2000,
             );
           }
@@ -14362,6 +14424,7 @@ export default function Map() {
   const endNavigation = () => {
     if (offPathTimerRef.current) { clearTimeout(offPathTimerRef.current); offPathTimerRef.current = null; }
     locBlockedRef.current = null;
+    lastBlockCauseRef.current = null;
     mockedFixRunRef.current = 0;
     // A cancelled tracing records nothing - the rule the path's own record has
     // always followed. Anything still listed here belongs to a trace that did
@@ -16876,11 +16939,12 @@ export default function Map() {
                     return i < 0 ? p : <>{p.slice(0, i)} <span className="route-info-unit">{p.slice(i + 1)}</span></>;
                   })()}</span>
                 </div>
-                {/* A lost signal shows only here: what is left can no longer be
-                    told, while what is done - walked, the clock, the pace - stands. */}
-                {gpsLost ? (
+                {/* No location shows only here: what is left can no longer be
+                    told, while what is done - walked, the clock, the pace - stands.
+                    Named for its cause where the device told it. */}
+                {noLocationLabel(trackStatus, gpsLost) ? (
                   <div className="route-info-row route-info-row-lost">
-                    <span>GPS lost</span>
+                    <span>{noLocationLabel(trackStatus, gpsLost)}</span>
                   </div>
                 ) : (
                   <div className="route-info-row">

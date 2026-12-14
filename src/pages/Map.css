@@ -2685,7 +2685,7 @@ textarea.rename-modal-input {
 }
 
 .path-actions-dark .route-info-separator {
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.7);
 }
 
 .path-actions-dark .rec-eye-btn {
@@ -3043,7 +3043,7 @@ textarea.rename-modal-input {
 }
 
 .offline-actions-dark .route-info-separator {
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.7);
 }
 
 .offline-actions-dark .actions-group {
