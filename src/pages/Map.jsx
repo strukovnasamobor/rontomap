@@ -405,6 +405,21 @@ const FREE_ETA_MIN_M = 30;
 // arrived and finishes by itself.
 const NAV_ARRIVE_M = 20;
 const NAV_ARRIVE_CAR_M = 35;
+// Following the user with the bearing keeps them this far below the centre.
+const FOLLOW_BEARING_OFFSET_Y = 120;
+// Whether lngLat is far from where the followed view keeps the user (the
+// centre, offsetY px lower): more than a third of the screen. Then the camera
+// jumps to it rather than gliding across the map.
+const userFarFromView = (map, lngLat, offsetY) => {
+  try {
+    const c = map.getContainer();
+    const at = map.project(map.getCenter());
+    const p = map.project(lngLat);
+    return Math.hypot(p.x - at.x, p.y - (at.y + offsetY)) > Math.min(c.clientWidth, c.clientHeight) / 3;
+  } catch {
+    return false;
+  }
+};
 // When the signal comes back further along the line, the stretch skipped is
 // taken as walked if it could have been covered in the time lost, at this
 // speed (m/s) for the path's travel mode. Further than that is a shortcut.
@@ -4876,6 +4891,36 @@ export default function Map() {
     // All camera movement is handled by the custom "geolocate" event handler below.
     geolocateRef.current._updateCamera = () => {};
 
+    // Back in the foreground while the location (or location and bearing) is
+    // followed: the camera was left where it was when the app went off screen,
+    // and the user may be far from there now. Jump straight to the last known
+    // position - no glide across the map - instead of waiting for the next fix.
+    const followAfterResume = () => {
+      if (document.visibilityState !== "visible") return;
+      const ctrl = locationControlRef.current;
+      const map = mapRef.current;
+      if (!ctrl || !map || ctrl._lastPostionLat == null || ctrl._lastPostionLong == null) return;
+      if (ctrl.isUserMovingMapWhenTrackingBearing?.()) return;
+      const dot = geolocateRef.current?._userLocationDotMarker?.getLngLat?.();
+      const at = dot ? [dot.lng, dot.lat] : [ctrl._lastPostionLong, ctrl._lastPostionLat];
+      if (ctrl.isTrackingBearing()) {
+        if (!userFarFromView(map, at, FOLLOW_BEARING_OFFSET_Y)) return;
+        ctrl._isMapBeingControlledProgrammatically = true;
+        const moveId = ++ctrl._programmaticMoveId;
+        map.easeTo({
+          center: at,
+          offset: [0, FOLLOW_BEARING_OFFSET_Y],
+          bearing: Number.isFinite(ctrl._lastPositionBearing) ? ctrl._lastPositionBearing : map.getBearing(),
+          duration: 0,
+        }).once("moveend", () => {
+          if (ctrl._programmaticMoveId === moveId) ctrl._isMapBeingControlledProgrammatically = false;
+        });
+      } else if (ctrl.isTrackingLocation()) {
+        if (userFarFromView(map, at, 0)) map.jumpTo({ center: at });
+      }
+    };
+    document.addEventListener("visibilitychange", followAfterResume);
+
     // DEAD CODE, kept only so the intent is not lost: in mapbox-gl 3.x `_setup`
     // is a BOOLEAN FLAG (`this._setup = true` at the end of `_setupUI`), not a
     // method. So `originalSetupFn` below is undefined, nothing ever calls this
@@ -5164,12 +5209,22 @@ export default function Map() {
           });
       }
 
-      if (locationControlRef.current.isTrackingBearing()) {
+      // Off screen there is nobody to watch the camera, and the fixes the
+      // background watcher keeps injecting would only queue up animations that
+      // play out as a slow glide across the map on return. The position is
+      // still saved below; coming back jumps straight to it (see
+      // followAfterResume), as does any fix that lands far from the view.
+      const appHidden = document.visibilityState === "hidden";
+      if (appHidden) {
+        // Nothing to move.
+      } else if (locationControlRef.current.isTrackingBearing()) {
         // Use a duration longer than the GPS update interval so the animation
         // is still running when the next geolocate event arrives. This prevents the
         // "stop-and-start" stutter — each new easeTo seamlessly replaces the previous one.
         let duration = 1200;
-        if (
+        if (userFarFromView(mapRef.current, [displayLong, displayLat], FOLLOW_BEARING_OFFSET_Y)) {
+          duration = 0;
+        } else if (
           locationControlRef.current._lastPostionLat !== null &&
           locationControlRef.current._lastPostionLong !== null
         ) {
@@ -5204,7 +5259,9 @@ export default function Map() {
       } else if (locationControlRef.current.isTrackingLocation()) {
         mapRef.current.easeTo({
           center: [long, lat],
-          duration: 500,
+          // Far from where the view has the user - a long time off screen, a
+          // fix after an outage - is a jump, not a slow pan across the map.
+          duration: userFarFromView(mapRef.current, [long, lat], 0) ? 0 : 500,
           easing: (t) => t,
         });
       }
